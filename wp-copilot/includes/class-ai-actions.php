@@ -657,12 +657,23 @@ class WCP_AI_Actions {
      * are modes of the same two clients, not separate clients.
      */
     private function reference_search($provider, $query, $num_results = 6) {
-        $client = $this->reference_search_client($provider);
+        $client  = $this->reference_search_client($provider);
+        $started = WCP_AI_Trace::start();
         switch ($provider) {
-            case 'exa_papers':        return $client->search($query, $num_results, 'publication');
-            case 'openalex_semantic': return $client->search($query, $num_results, true);
-            default:                  return $client->search($query, $num_results);
+            case 'exa_papers':        $findings = $client->search($query, $num_results, 'publication'); break;
+            case 'openalex_semantic': $findings = $client->search($query, $num_results, true); break;
+            default:                  $findings = $client->search($query, $num_results);
         }
+
+        if (is_wp_error($findings)) {
+            WCP_AI_Trace::end($started, 'reference_search', array('provider' => $provider, 'results' => 0));
+            WCP_AI_Trace::error('reference_search', $findings->get_error_message());
+        } else {
+            WCP_AI_Trace::end($started, 'reference_search', array('provider' => $provider, 'results' => count($findings)));
+        }
+        WCP_AI_Trace::note('reference_query', $query);
+
+        return $findings;
     }
 
     /**
@@ -5180,6 +5191,10 @@ class WCP_AI_Actions {
         $params = $this->parse_json_response( $response['content'] );
         if ( is_wp_error( $params ) ) return $params;
 
+        // The filters the model extracted from the request — the thing a
+        // programmatic-retrieval eval scores against the expected filters.
+        WCP_AI_Trace::note( 'fetch_params', wp_json_encode( $params ) );
+
         // Ensure limit has a sensible default
         if ( empty( $params['limit'] ) || (int) $params['limit'] < 1 ) {
             $params['limit'] = 10;
@@ -5251,7 +5266,14 @@ class WCP_AI_Actions {
             );
         }
 
-        $posts = get_posts( $args );
+        $query_started = WCP_AI_Trace::start();
+        $posts         = get_posts( $args );
+        WCP_AI_Trace::end( $query_started, 'fetch_query', array( 'found' => count( $posts ) ) );
+        WCP_AI_Trace::note( 'fetch_params', wp_json_encode( $params ) );
+        WCP_AI_Trace::add_sources( 'fetch_query', wp_list_pluck( $posts, 'ID' ), array(
+            'limit'  => (int) $params['limit'],
+            'capped' => count( $posts ) >= (int) $params['limit'],
+        ) );
 
         // Build a context_data array the existing format_for_prompt understands
         $context_data = array(

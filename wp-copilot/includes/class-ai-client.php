@@ -243,19 +243,46 @@ class WCP_AI_Client {
             $body['fallbacks']         = 'default';
         }
 
+        $started  = WCP_AI_Trace::start();
         $response = wp_remote_post($this->api_url, array(
             'headers' => $headers,
             'body'    => wp_json_encode($body),
             'timeout' => $timeout,
         ));
 
+        // One trace entry per model call, whatever the outcome.
+        $call = array(
+            'model_requested' => $effective_model,
+            'thinking'        => $thinking_param ? $thinking_param['type'] : 'default',
+            'max_tokens'      => $max_tokens,
+        );
+
         if (is_wp_error($response)) {
+            WCP_AI_Trace::end($started, 'llm');
+            WCP_AI_Trace::llm($call + array('ms' => (int) round((microtime(true) - $started) * 1000), 'error' => $response->get_error_message()));
             return $response;
         }
 
         $response_code = wp_remote_retrieve_response_code($response);
         $response_body = wp_remote_retrieve_body($response);
         $data = json_decode($response_body, true);
+
+        $usage = isset($data['usage']) && is_array($data['usage']) ? $data['usage'] : array();
+        $call += array(
+            'ms'          => (int) round((microtime(true) - $started) * 1000),
+            'status'      => (int) $response_code,
+            'model'       => isset($data['model']) ? $data['model'] : null,
+            'stop'        => isset($data['stop_reason']) ? $data['stop_reason'] : null,
+            'in'          => isset($usage['input_tokens']) ? (int) $usage['input_tokens'] : null,
+            'out'         => isset($usage['output_tokens']) ? (int) $usage['output_tokens'] : null,
+            'cache_read'  => isset($usage['cache_read_input_tokens']) ? (int) $usage['cache_read_input_tokens'] : null,
+            'cache_write' => isset($usage['cache_creation_input_tokens']) ? (int) $usage['cache_creation_input_tokens'] : null,
+        );
+        if ($response_code !== 200) {
+            $call['error'] = isset($data['error']['message']) ? $data['error']['message'] : 'Unknown API error';
+        }
+        WCP_AI_Trace::end($started, 'llm', array('model' => $call['model'] ?: $effective_model));
+        WCP_AI_Trace::llm($call);
 
         if ($response_code !== 200) {
             $error_message = isset($data['error']['message']) ? $data['error']['message'] : 'Unknown API error';

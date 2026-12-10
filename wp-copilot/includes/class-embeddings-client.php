@@ -437,10 +437,15 @@ class WCP_Embeddings_Client {
      * @param string|array|null $post_type One type, a list of types, or null for all.
      */
     public function find_similar_posts( $query_text, $limit = 10, $post_type = null, $exclude_post_ids = array() ) {
+        $started         = WCP_AI_Trace::start();
         $query_embedding = $this->generate_embedding( $query_text );
+        WCP_AI_Trace::end( $started, 'embed_query', array( 'model' => $this->model, 'query_chars' => mb_strlen( (string) $query_text ) ) );
         if ( is_wp_error( $query_embedding ) ) {
             return $query_embedding;
         }
+
+        $scan_started = WCP_AI_Trace::start();
+        $scanned      = 0;
 
         $chunk_size  = 200;
         $prune_at    = $limit * 5; // keep candidate list small between chunks
@@ -453,6 +458,7 @@ class WCP_Embeddings_Client {
                 break;
             }
 
+            $scanned += count( $chunk );
             foreach ( $chunk as $embedding ) {
                 if ( in_array( $embedding['post_id'], $exclude_post_ids ) ) {
                     continue;
@@ -475,6 +481,8 @@ class WCP_Embeddings_Client {
 
             $offset += $chunk_size;
         }
+
+        WCP_AI_Trace::end( $scan_started, 'vector_scan', array( 'scanned' => $scanned ) );
 
         if ( empty( $candidates ) ) {
             return array();

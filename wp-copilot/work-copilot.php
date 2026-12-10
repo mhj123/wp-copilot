@@ -24,7 +24,7 @@ define('WCP_PLUGIN_FILE', __FILE__);
 // wcp_db_version option on every admin_init — dbDelta() only ever ran on
 // activation before, so an existing install that's simply updated in place
 // (never deactivated/reactivated) would silently keep its old schema forever.
-define('WCP_DB_VERSION', '2.0.0');
+define('WCP_DB_VERSION', '2.1.0');
 
 class Work_Copilot {
 
@@ -53,6 +53,7 @@ class Work_Copilot {
         require_once WCP_PLUGIN_DIR . 'includes/class-rest-auth.php';
         require_once WCP_PLUGIN_DIR . 'includes/class-rest-api.php';
         require_once WCP_PLUGIN_DIR . 'includes/class-ai-logger.php';
+        require_once WCP_PLUGIN_DIR . 'includes/class-ai-trace.php';
         require_once WCP_PLUGIN_DIR . 'includes/class-ai-client.php';
         require_once WCP_PLUGIN_DIR . 'includes/class-embeddings-client.php';
         require_once WCP_PLUGIN_DIR . 'includes/class-exa-client.php';
@@ -72,6 +73,7 @@ class Work_Copilot {
         require_once WCP_PLUGIN_DIR . 'includes/class-csv-exporter.php';
         require_once WCP_PLUGIN_DIR . 'includes/class-csv-importer.php';
         require_once WCP_PLUGIN_DIR . 'admin/class-admin.php';
+        require_once WCP_PLUGIN_DIR . 'admin/class-ai-log-screen.php';
         require_once WCP_PLUGIN_DIR . 'admin/class-settings.php';
         require_once WCP_PLUGIN_DIR . 'admin/class-page-mission-metabox.php';
         require_once WCP_PLUGIN_DIR . 'admin/class-page-notes-metabox.php';
@@ -127,6 +129,10 @@ class Work_Copilot {
         // what changed), so this stays cheap once the version matches.
         add_action('admin_init', array($this, 'maybe_upgrade_db'));
 
+        // AI trace: write an audit row for any WP Copilot request that
+        // recorded trace data but ended without one (failed or unlogged actions).
+        add_filter('rest_post_dispatch', array('WCP_AI_Trace', 'capture_unlogged'), 10, 3);
+
         // One-time copy of pre-graph phrase references to wcp-graph edges.
         add_action('admin_init', array('WCP_AI_Actions', 'migrate_phrase_refs_to_graph'));
     }
@@ -154,6 +160,7 @@ class Work_Copilot {
 
         if (is_admin()) {
             WCP_Admin::instance();
+            WCP_AI_Log_Screen::init();
             WCP_Settings::instance();
             WCP_Page_Mission_Metabox::instance();
             WCP_Page_Notes_Metabox::instance();
@@ -219,7 +226,7 @@ class Work_Copilot {
         // AI action log table
         $table_name = $wpdb->prefix . 'wcp_ai_actions';
 
-        $sql = "CREATE TABLE IF NOT EXISTS $table_name (
+        $sql = "CREATE TABLE $table_name (
             id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
             action_id varchar(64) NOT NULL,
             action_type varchar(50) NOT NULL,
@@ -232,11 +239,17 @@ class Work_Copilot {
             accepted_items longtext DEFAULT NULL,
             dismissed_items longtext DEFAULT NULL,
             context_post_id bigint(20) unsigned DEFAULT NULL,
+            duration_ms int(10) unsigned DEFAULT NULL,
+            input_tokens int(10) unsigned DEFAULT NULL,
+            output_tokens int(10) unsigned DEFAULT NULL,
+            cache_read_tokens int(10) unsigned DEFAULT NULL,
+            trace longtext DEFAULT NULL,
             PRIMARY KEY  (id),
             KEY action_id (action_id),
             KEY action_type (action_type),
             KEY user_id (user_id),
-            KEY context_post_id (context_post_id)
+            KEY context_post_id (context_post_id),
+            KEY timestamp (timestamp)
         ) $charset_collate;";
 
         require_once(ABSPATH . 'wp-admin/includes/upgrade.php');
@@ -245,7 +258,7 @@ class Work_Copilot {
         // Embeddings table for RAG/vector search
         $embeddings_table = $wpdb->prefix . 'wcp_embeddings';
 
-        $sql_embeddings = "CREATE TABLE IF NOT EXISTS $embeddings_table (
+        $sql_embeddings = "CREATE TABLE $embeddings_table (
             id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
             post_id bigint(20) unsigned NOT NULL,
             post_type varchar(20) NOT NULL,
@@ -266,7 +279,7 @@ class Work_Copilot {
         // Conversations table for persistent AI chat per page
         $conversations_table = $wpdb->prefix . 'wcp_ai_conversations';
 
-        $sql_conversations = "CREATE TABLE IF NOT EXISTS $conversations_table (
+        $sql_conversations = "CREATE TABLE $conversations_table (
             conversation_id varchar(64) NOT NULL,
             user_id bigint(20) unsigned NOT NULL,
             context_post_id bigint(20) unsigned NOT NULL,
@@ -285,7 +298,7 @@ class Work_Copilot {
         // Messages table for conversation history
         $messages_table = $wpdb->prefix . 'wcp_ai_messages';
 
-        $sql_messages = "CREATE TABLE IF NOT EXISTS $messages_table (
+        $sql_messages = "CREATE TABLE $messages_table (
             message_id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
             conversation_id varchar(64) NOT NULL,
             role varchar(20) NOT NULL,

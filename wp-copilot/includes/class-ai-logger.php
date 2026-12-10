@@ -70,6 +70,18 @@ class WCP_AI_Logger {
 
         $action_id = $this->generate_action_id();
 
+        // Attach this request's trace (what was retrieved, timings, token
+        // usage) and copy its totals into their own columns.
+        $trace  = WCP_AI_Trace::consume();
+        $totals = WCP_AI_Trace::totals($trace);
+
+        // Rows written for failed or unlogged requests, and a few actions,
+        // pass no model: take it from the last model call in the trace.
+        if (empty($data['model']) && !empty($trace['llm'])) {
+            $last_call     = end($trace['llm']);
+            $data['model'] = !empty($last_call['model']) ? $last_call['model'] : ($last_call['model_requested'] ?? null);
+        }
+
         $row = array(
             'action_id'       => $action_id,
             'action_type'     => substr($action_type, 0, 50),
@@ -81,11 +93,21 @@ class WCP_AI_Logger {
         );
         $formats = array('%s', '%s', '%d', '%s', '%s', '%s', '%s');
 
-        // Only bind context_post_id when there is one: a null bound as %d
-        // would be stored as 0 rather than NULL.
+        // Only bind nullable integers when there is a value: a null bound as
+        // %d would be stored as 0 rather than NULL.
         if (!empty($data['context_post_id'])) {
             $row['context_post_id'] = (int) $data['context_post_id'];
             $formats[]              = '%d';
+        }
+        foreach ($totals as $column => $value) {
+            if ($value !== null) {
+                $row[$column] = (int) $value;
+                $formats[]    = '%d';
+            }
+        }
+        if ($trace !== null) {
+            $row['trace'] = wp_json_encode($trace);
+            $formats[]    = '%s';
         }
 
         $inserted = $wpdb->insert($wpdb->prefix . 'wcp_ai_actions', $row, $formats);
@@ -159,10 +181,11 @@ class WCP_AI_Logger {
 
         if ($result) {
             // Decode JSON fields
-            $result['input_context'] = json_decode($result['input_context'], true);
-            $result['output_snapshot'] = json_decode($result['output_snapshot'], true);
-            $result['accepted_items'] = json_decode($result['accepted_items'], true);
-            $result['dismissed_items'] = json_decode($result['dismissed_items'], true);
+            $result['input_context'] = json_decode((string) $result['input_context'], true);
+            $result['output_snapshot'] = json_decode((string) $result['output_snapshot'], true);
+            $result['accepted_items'] = json_decode((string) $result['accepted_items'], true);
+            $result['dismissed_items'] = json_decode((string) $result['dismissed_items'], true);
+            $result['trace'] = isset($result['trace']) ? json_decode($result['trace'], true) : null;
         }
 
         return $result;
@@ -184,10 +207,11 @@ class WCP_AI_Logger {
         );
 
         foreach ($results as &$result) {
-            $result['input_context'] = json_decode($result['input_context'], true);
-            $result['output_snapshot'] = json_decode($result['output_snapshot'], true);
-            $result['accepted_items'] = json_decode($result['accepted_items'], true);
-            $result['dismissed_items'] = json_decode($result['dismissed_items'], true);
+            $result['input_context'] = json_decode((string) $result['input_context'], true);
+            $result['output_snapshot'] = json_decode((string) $result['output_snapshot'], true);
+            $result['accepted_items'] = json_decode((string) $result['accepted_items'], true);
+            $result['dismissed_items'] = json_decode((string) $result['dismissed_items'], true);
+            $result['trace'] = isset($result['trace']) ? json_decode($result['trace'], true) : null;
         }
 
         return $results;
@@ -208,10 +232,11 @@ class WCP_AI_Logger {
         );
 
         foreach ($results as &$result) {
-            $result['input_context'] = json_decode($result['input_context'], true);
-            $result['output_snapshot'] = json_decode($result['output_snapshot'], true);
-            $result['accepted_items'] = json_decode($result['accepted_items'], true);
-            $result['dismissed_items'] = json_decode($result['dismissed_items'], true);
+            $result['input_context'] = json_decode((string) $result['input_context'], true);
+            $result['output_snapshot'] = json_decode((string) $result['output_snapshot'], true);
+            $result['accepted_items'] = json_decode((string) $result['accepted_items'], true);
+            $result['dismissed_items'] = json_decode((string) $result['dismissed_items'], true);
+            $result['trace'] = isset($result['trace']) ? json_decode($result['trace'], true) : null;
         }
 
         return $results;

@@ -461,59 +461,9 @@ class WCP_Admin {
     }
 
     public function render_ai_log() {
-        $logger = WCP_AI_Logger::instance();
-        $actions = $logger->get_recent_actions(100);
-        ?>
-        <div class="wrap">
-            <h1><?php _e('AI Audit Log', 'work-copilot'); ?></h1>
-            <p><?php _e('All AI interactions are logged for transparency and auditability.', 'work-copilot'); ?></p>
-
-            <table class="wp-list-table widefat fixed striped">
-                <thead>
-                    <tr>
-                        <th><?php _e('Timestamp', 'work-copilot'); ?></th>
-                        <th><?php _e('Action Type', 'work-copilot'); ?></th>
-                        <th><?php _e('Model', 'work-copilot'); ?></th>
-                        <th><?php _e('Context', 'work-copilot'); ?></th>
-                        <th><?php _e('Accepted', 'work-copilot'); ?></th>
-                        <th><?php _e('Dismissed', 'work-copilot'); ?></th>
-                        <th><?php _e('Action', 'work-copilot'); ?></th>
-                    </tr>
-                </thead>
-                <tbody>
-                    <?php if (empty($actions)): ?>
-                        <tr>
-                            <td colspan="7"><?php _e('No AI actions logged yet.', 'work-copilot'); ?></td>
-                        </tr>
-                    <?php else: ?>
-                        <?php foreach ($actions as $action): ?>
-                            <tr>
-                                <td><?php echo esc_html($action['timestamp']); ?></td>
-                                <td><?php echo esc_html($action['action_type']); ?></td>
-                                <td><?php echo esc_html($action['model']); ?></td>
-                                <td>
-                                    <?php if ($action['context_post_id']): ?>
-                                        <a href="<?php echo esc_url(get_edit_post_link($action['context_post_id'])); ?>">
-                                            <?php echo esc_html(get_the_title($action['context_post_id'])); ?>
-                                        </a>
-                                    <?php else: ?>
-                                        -
-                                    <?php endif; ?>
-                                </td>
-                                <td><?php echo !empty($action['accepted_items']) ? count($action['accepted_items']) : 0; ?></td>
-                                <td><?php echo !empty($action['dismissed_items']) ? count($action['dismissed_items']) : 0; ?></td>
-                                <td>
-                                    <button class="button button-small wcp-view-action-details" data-action-id="<?php echo esc_attr($action['action_id']); ?>">
-                                        <?php _e('View Details', 'work-copilot'); ?>
-                                    </button>
-                                </td>
-                            </tr>
-                        <?php endforeach; ?>
-                    <?php endif; ?>
-                </tbody>
-            </table>
-        </div>
-        <?php
+        // Rendered by its own class: the log now carries per-action traces
+        // (retrieval, timings, tokens), which outgrew a simple table here.
+        WCP_AI_Log_Screen::render();
     }
 
     public function add_ai_meta_boxes() {

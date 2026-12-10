@@ -59,6 +59,8 @@ class WCP_Context_Builder {
             $options['limits'] = array_merge($defaults['limits'], $options['limits']);
         }
 
+        $started = WCP_AI_Trace::start();
+
         $context = array(
             'pages' => array(),
             'items' => array(),
@@ -85,7 +87,45 @@ class WCP_Context_Builder {
             ));
         }
 
+        $this->trace_context($started, $context, 'hierarchical', $options['include_items'] ? 'page_items' : '', $options['item_limit']);
+
         return $context;
+    }
+
+    /**
+     * Record what a context build gathered: which posts, from where, and
+     * whether a limit cut the list short. Vector search records its own hits
+     * (see include_rag_items()), and its timings sit inside this stage.
+     */
+    private function trace_context($started, $context, $mode, $item_source, $item_limit) {
+        WCP_AI_Trace::note('context_mode', $mode);
+
+        $page_ids = array();
+        foreach ((array) $context['pages'] as $page) {
+            if (isset($page['id']) && is_numeric($page['id'])) {
+                $page_ids[] = (int) $page['id'];
+            }
+        }
+        if ($page_ids) {
+            WCP_AI_Trace::add_sources('pages', $page_ids);
+        }
+
+        if ($item_source !== '') {
+            $item_ids = array();
+            foreach ((array) $context['items'] as $item) {
+                if (isset($item['id'])) {
+                    $item_ids[] = (int) $item['id'];
+                }
+            }
+            // A list that fills its limit exactly was probably cut short:
+            // items past the limit never reach the model, with no warning.
+            WCP_AI_Trace::add_sources($item_source, $item_ids, array(
+                'limit'  => (int) $item_limit,
+                'capped' => $item_limit > 0 && count($item_ids) >= (int) $item_limit,
+            ));
+        }
+
+        WCP_AI_Trace::end($started, 'context_build', array('mode' => $mode));
     }
 
     /**
@@ -150,6 +190,8 @@ class WCP_Context_Builder {
         } else {
             $options['limits'] = array_merge($defaults['limits'], $options['limits']);
         }
+
+        $started = WCP_AI_Trace::start();
 
         $context = array(
             'pages' => array(),
@@ -269,6 +311,16 @@ class WCP_Context_Builder {
                 }
                 break;
         }
+
+        $item_sources = array(
+            'corpus'  => array('recent_sitewide', 20),
+            'select'  => array('selected_page_items', (int) $options['item_limit'] * max(1, count((array) $options['selected_pages']))),
+            'heading' => array('heading_items', (int) $options['item_limit']),
+        );
+        list($item_source, $item_limit) = isset($item_sources[$context_mode])
+            ? $item_sources[$context_mode]
+            : array('page_items', (int) $options['item_limit']);
+        $this->trace_context($started, $context, $context_mode ?: 'page', $item_source, $item_limit);
 
         return $context;
     }
@@ -611,14 +663,18 @@ class WCP_Context_Builder {
 
         $options = wp_parse_args($options, $defaults);
 
-        // Check if embeddings are enabled
+        // Check if embeddings are enabled. Recorded either way: a corpus
+        // question answered without semantic search is a different (and much
+        // weaker) answer, and the trace should say so.
         if (!get_option('wcp_embeddings_enabled', false)) {
+            WCP_AI_Trace::note('rag', 'disabled');
             return array();
         }
 
         $embeddings_client = WCP_Embeddings_Client::instance();
 
         if (!$embeddings_client->is_configured()) {
+            WCP_AI_Trace::note('rag', 'not_configured');
             return array();
         }
 
@@ -631,10 +687,16 @@ class WCP_Context_Builder {
         );
 
         if (is_wp_error($similar_posts)) {
+            // Still returns nothing (the action carries on without semantic
+            // results), but no longer silently: this used to be
+            // indistinguishable from "nothing relevant in the corpus".
+            WCP_AI_Trace::error('rag', $similar_posts->get_error_message());
             return array();
         }
 
-        $rag_items = array();
+        $rag_items  = array();
+        $hits       = array();
+        $not_public = array();
         foreach ($similar_posts as $similar) {
             $post = get_post($similar['post_id']);
             if ($post) {
@@ -644,8 +706,19 @@ class WCP_Context_Builder {
                     'content' => $post->post_content,
                     'similarity' => $similar['similarity'],
                 );
+                $hits[] = array($post->ID, $similar['similarity']);
+                if ($post->post_status !== 'publish') {
+                    // Trashed or draft items reaching the model is a known
+                    // blind spot; count them so an eval can see how often.
+                    $not_public[] = $post->ID;
+                }
             }
         }
+
+        WCP_AI_Trace::add_sources('rag', $hits, array(
+            'limit'          => (int) $options['limit'],
+            'not_published'  => $not_public,
+        ));
 
         return $rag_items;
     }
@@ -672,6 +745,7 @@ class WCP_Context_Builder {
         }
 
         $prompt = '';
+        $truncated_ids = array(); // items cut to the per-item limit, for the AI trace
 
         // Add page hierarchy
         if (!empty($context_data['pages'])) {
@@ -751,6 +825,9 @@ class WCP_Context_Builder {
                 if ($original_length > $limits['max_chars_per_item']) {
                     $content = $this->truncate_content($content, $limits['max_chars_per_item']);
                     $truncated = true;
+                    if (isset($item['id'])) {
+                        $truncated_ids[] = (int) $item['id'];
+                    }
                 }
 
                 $date_prefix = !empty($item['date']) ? '[' . substr($item['date'], 0, 10) . '] ' : '';
@@ -778,6 +855,9 @@ class WCP_Context_Builder {
                 if ($original_length > $limits['max_chars_per_item']) {
                     $content = $this->truncate_content($content, $limits['max_chars_per_item']);
                     $truncated = true;
+                    if (isset($item['id'])) {
+                        $truncated_ids[] = (int) $item['id'];
+                    }
                 }
 
                 $prompt .= "- [{$similarity_pct}% match] {$item['title']}: {$content}";
@@ -803,6 +883,8 @@ class WCP_Context_Builder {
 
             $prompt .= "\n";
         }
+
+        WCP_AI_Trace::prompt(mb_strlen($prompt), $truncated_ids);
 
         return $prompt;
     }

@@ -122,6 +122,8 @@ WP Copilot → AI Audit Log shows the prompt, input context, output, and your ac
 == Changelog ==
 
 = Unreleased =
+* Added: AI tracing. Every AI action's audit row now records what went into the model's context (which posts, from where, with similarity scores for semantic search), how long each stage took, tokens per model call, and any errors. Failed actions are logged too. The AI Audit Log shows this per action, with a per-action summary and a JSONL export for building eval sets.
+* Fixed: plugin database upgrades never added new columns to existing installs (the table definitions used IF NOT EXISTS, which dbDelta misreads).
 * Added: Story map view for Pages and Headings (next to Slides). Headings run left to right as columns with their items beneath; add named release lines across the board, drag items above or below them, between headings, or move a line past one item in a single column. Order and filing are shared with the normal page view.
 * Security: the site is now private by default. Anonymous visitors are sent to the login screen, and feeds, the sitemap and the REST API are closed to them. Opt out with `define('WCP_PUBLIC_SITE', true);`.
 * Security: Markdown rendered in the workspace (including AI replies) is sanitised with DOMPurify before display.
