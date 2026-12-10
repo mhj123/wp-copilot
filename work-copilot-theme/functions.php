@@ -109,7 +109,8 @@ function wcp_theme_scripts() {
     wp_enqueue_script('wcp-safe-markdown', get_template_directory_uri() . '/assets/js/safe-markdown.js', array('marked', 'dompurify'), filemtime(get_template_directory() . '/assets/js/safe-markdown.js'), true);
 
     // Theme JavaScript — filemtime()-versioned, same reasoning as theme.css above.
-    wp_enqueue_script('wcp-theme-js', get_template_directory_uri() . '/assets/js/theme.js', array('jquery', 'sortablejs', 'wcp-safe-markdown'), filemtime(get_template_directory() . '/assets/js/theme.js'), true);
+    wp_enqueue_script('wcp-scope-picker', get_template_directory_uri() . '/assets/js/scope-picker.js', array('jquery'), filemtime(get_template_directory() . '/assets/js/scope-picker.js'), true);
+    wp_enqueue_script('wcp-theme-js', get_template_directory_uri() . '/assets/js/theme.js', array('jquery', 'sortablejs', 'wcp-safe-markdown', 'wcp-scope-picker'), filemtime(get_template_directory() . '/assets/js/theme.js'), true);
 
     // Quick-jump palette (Cmd/Ctrl+K). Logged-in only — it navigates the
     // workspace, so there's no reason to ship the page index to visitors.

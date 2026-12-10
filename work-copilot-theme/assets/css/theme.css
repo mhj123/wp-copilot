@@ -3700,6 +3700,95 @@ a.wcp-tag:hover {
     font-size: 12px;
 }
 
+.wcp-page-ai-empty {
+    color: #888;
+    font-size: 12px;
+}
+
+/* Find related items — scope picker (WCPScopePicker reuses ai-widget.css's
+   tree styles; these only adapt the container to the inline panel) */
+.wcp-related-scope {
+    margin-bottom: 8px;
+    border: 1px solid #e4e6ec;
+    border-radius: 4px;
+    background: #fafbfc;
+    font-size: 13px;
+}
+.wcp-related-scope .wcp-ai-page-picker-header {
+    padding: 6px 10px;
+}
+.wcp-related-scope .wcp-ai-page-list {
+    padding: 6px 10px;
+}
+.wcp-scope-picker-summary {
+    padding: 6px 10px;
+    border-bottom: 1px solid #e4e6ec;
+    font-size: 12px;
+    color: #555;
+}
+.wcp-scope-picker-label {
+    font-weight: 600;
+}
+.wcp-scope-picker-sub,
+.wcp-scope-picker-loading,
+.wcp-scope-picker-empty {
+    color: #888;
+    font-size: 11px;
+}
+
+/* Find related items — review list */
+.wcp-related-intro {
+    font-size: 12px;
+    color: #666;
+    margin: 0 0 6px;
+}
+.wcp-related-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+}
+.wcp-related-row label {
+    display: flex;
+    gap: 8px;
+    align-items: flex-start;
+    padding: 6px 4px;
+    border-bottom: 1px solid #f0f1f4;
+    cursor: pointer;
+}
+.wcp-related-row input {
+    margin-top: 3px;
+}
+.wcp-related-body {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+.wcp-related-title {
+    font-size: 13px;
+    font-weight: 500;
+}
+.wcp-related-reason {
+    font-size: 12px;
+    color: #444;
+}
+.wcp-related-location {
+    font-size: 11px;
+    color: #999;
+}
+.wcp-related-actions {
+    margin-top: 8px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+.wcp-related-all {
+    font-size: 12px;
+    color: #666;
+    margin-right: auto;
+}
+
 /* ==========================================================================
    Quick-jump palette (Cmd/Ctrl+K)
    Builds on .wcp-modal-overlay / .wcp-modal-box; the modifiers below swap the

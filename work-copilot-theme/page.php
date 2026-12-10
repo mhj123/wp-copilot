@@ -344,8 +344,12 @@ get_header();
                         <button type="button" class="wcp-page-ai-chip" data-action="iterate_items">Iterate items</button>
                         <button type="button" class="wcp-page-ai-chip" data-action="spot_gaps">Spot gaps</button>
                 <button type="button" class="wcp-page-ai-chip" data-action="brainstorm_subitems">Brainstorm subitems</button>
+                        <button type="button" class="wcp-page-ai-chip" data-action="find_related_items" title="Find existing items elsewhere that belong under this heading">Find related items</button>
                     </div>
                     <form class="wcp-page-ai-prompt-form" style="display:none;">
+                        <!-- Scope picker for find_related_items only (WCPScopePicker,
+                             scope-picker.js) — initialised lazily on first use. -->
+                        <div class="wcp-related-scope" style="display:none;"></div>
                         <textarea class="wcp-page-ai-prompt-input wcp-form-control" rows="3" placeholder="Describe the items to generate…"></textarea>
                         <div class="wcp-page-ai-prompt-actions">
                             <button type="submit" class="wcp-btn wcp-btn-primary wcp-btn-sm">Generate</button>
