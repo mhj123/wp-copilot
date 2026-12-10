@@ -2626,6 +2626,323 @@ class WCP_AI_Actions {
         );
     }
 
+    /** Max candidates sent to the model for find_related_items(). */
+    const FIND_RELATED_SHORTLIST = 40;
+
+    /** Max proposals the model may return for find_related_items(). */
+    const FIND_RELATED_MAX_RESULTS = 15;
+
+    /**
+     * Find related items: the forward direction of the per-item
+     * "Auto-associate" action. Given a heading and a user-chosen scope of
+     * pages, proposes EXISTING items that belong under the heading.
+     * Accepting a proposal ADDS the heading's wcp_context term to the item
+     * (see the 'associate_item' branch in execute_proposal()); nothing is
+     * removed and no content is generated.
+     *
+     * AI guardrails:
+     * - Nothing is written here — every result is a proposal the user must
+     *   explicitly select and accept.
+     * - The model only sees a bounded candidate pack (≤ FIND_RELATED_SHORTLIST
+     *   items, snippets capped), and any ID it returns that wasn't in that
+     *   pack is discarded.
+     *
+     * @param int    $heading_id     wcp_heading post ID
+     * @param array  $selected_pages [{page_id, include_children}], empty = whole corpus
+     * @param string $prompt         Optional extra guidance from the user
+     * @param int    $conversation_id
+     * @return array|WP_Error
+     */
+    public function find_related_items($heading_id, $selected_pages = array(), $prompt = '', $conversation_id = null) {
+        $user_id = get_current_user_id();
+        if (!$user_id) {
+            return new WP_Error('auth_error', 'User not authenticated');
+        }
+
+        $heading = get_post($heading_id);
+        if (!$heading || $heading->post_type !== 'wcp_heading') {
+            return new WP_Error('invalid_heading', 'Heading not found');
+        }
+        $heading_term = WCP_Taxonomy_Sync::instance()->get_term_for_ref('wcp_heading', $heading_id);
+        if (!$heading_term) {
+            return new WP_Error('invalid_heading', 'Heading has no context term — try re-saving the page');
+        }
+        $heading_term_id = (int) $heading_term->term_id;
+        $page_id = (int) get_post_meta($heading_id, '_wcp_parent_id', true);
+
+        // ── Resolve scope → candidate pool ─────────────────────────────────
+        // Only top-level items (post_parent 0) that aren't done: those are
+        // what renders under a heading, so a sub-item or done item would
+        // "accept" and then never appear.
+        $pool_args = array(
+            'post_type'      => 'post',
+            'post_status'    => array('publish', 'private'),
+            'post_parent'    => 0,
+            'posts_per_page' => 500,
+            'fields'         => 'ids',
+            'orderby'        => 'modified',
+            'order'          => 'DESC',
+            'tax_query'      => array(
+                'relation' => 'AND',
+                array(
+                    'taxonomy' => 'wcp_context',
+                    'field'    => 'term_id',
+                    'terms'    => array($heading_term_id),
+                    'operator' => 'NOT IN',
+                ),
+                array(
+                    'taxonomy' => 'task_status',
+                    'field'    => 'slug',
+                    'terms'    => array('done'),
+                    'operator' => 'NOT IN',
+                ),
+            ),
+        );
+
+        $scope_term_ids = array();
+        $scope_labels   = array();
+        if (!empty($selected_pages) && is_array($selected_pages)) {
+            $builder = WCP_Context_Builder::instance();
+            foreach ($selected_pages as $sel) {
+                $sel_page_id = (int) ($sel['page_id'] ?? 0);
+                if (!$sel_page_id) {
+                    continue;
+                }
+                $include_children = !empty($sel['include_children']) && $sel['include_children'] !== 'false';
+                $scope_term_ids = array_merge($scope_term_ids, $builder->get_scope_term_ids($sel_page_id, $include_children));
+                $scope_labels[] = get_the_title($sel_page_id) . ($include_children ? ' (+ sub-pages)' : '');
+            }
+            $scope_term_ids = array_values(array_unique($scope_term_ids));
+            if (empty($scope_term_ids)) {
+                return new WP_Error('empty_scope', 'The selected pages have no items to search');
+            }
+            $pool_args['tax_query'][] = array(
+                'taxonomy' => 'wcp_context',
+                'field'    => 'term_id',
+                'terms'    => $scope_term_ids,
+            );
+        }
+
+        $pool_ids = array_map('intval', get_posts($pool_args));
+        if (empty($pool_ids)) {
+            return array(
+                'outcome'   => 'find_related_items',
+                'proposals' => array(),
+                'batch_id'  => null,
+                'message'   => 'No candidate items in this scope.',
+            );
+        }
+
+        // ── Shortlist ──────────────────────────────────────────────────────
+        $existing = get_posts(array(
+            'post_type'      => 'post',
+            'post_parent'    => 0,
+            'posts_per_page' => 10,
+            'tax_query'      => array(array('taxonomy' => 'wcp_context', 'field' => 'term_id', 'terms' => $heading_term_id)),
+            'orderby'        => array('menu_order' => 'ASC', 'date' => 'ASC'),
+        ));
+        $existing_titles = wp_list_pluck($existing, 'post_title');
+
+        $heading_path = html_entity_decode(
+            get_term_meta($heading_term_id, 'wcp_cached_path', true) ?: $heading->post_title,
+            ENT_QUOTES,
+            'UTF-8'
+        );
+        $heading_desc = trim(wp_strip_all_tags($heading->post_content));
+
+        $shortlisted_by = 'recent';
+        $shortlist = array();
+        if (count($pool_ids) <= self::FIND_RELATED_SHORTLIST) {
+            $shortlist = $pool_ids;
+            $shortlisted_by = 'all';
+        } elseif (get_option('wcp_embeddings_enabled', false) && WCP_Embeddings_Client::instance()->is_configured()) {
+            $query = $heading_path . "\n" . $heading_desc . "\n" . implode("\n", $existing_titles);
+            if (trim($prompt) !== '') {
+                $query .= "\n" . trim($prompt);
+            }
+            // Over-fetch across the corpus, then keep only in-pool hits: the
+            // embeddings search isn't scope-aware.
+            $hits = WCP_Embeddings_Client::instance()->find_similar_posts($query, 300, 'post');
+            if (!is_wp_error($hits)) {
+                $pool_lookup = array_flip($pool_ids);
+                foreach ($hits as $hit) {
+                    $pid = (int) ($hit['post_id'] ?? 0);
+                    if (isset($pool_lookup[$pid])) {
+                        $shortlist[] = $pid;
+                        if (count($shortlist) >= self::FIND_RELATED_SHORTLIST) {
+                            break;
+                        }
+                    }
+                }
+                if (!empty($shortlist)) {
+                    $shortlisted_by = 'embeddings';
+                }
+            }
+        }
+        // Fallback / top-up with the most recently modified pool items.
+        if (count($shortlist) < self::FIND_RELATED_SHORTLIST) {
+            foreach ($pool_ids as $pid) {
+                if (!in_array($pid, $shortlist, true)) {
+                    $shortlist[] = $pid;
+                    if (count($shortlist) >= self::FIND_RELATED_SHORTLIST) {
+                        break;
+                    }
+                }
+            }
+        }
+
+        // ── Bounded context pack ───────────────────────────────────────────
+        $candidates = array(); // id => [title, location]
+        $listing = '';
+        foreach ($shortlist as $pid) {
+            $p = get_post($pid);
+            if (!$p) {
+                continue;
+            }
+            $snippet = wp_strip_all_tags($p->post_content);
+            if (strlen($snippet) > 300) {
+                $snippet = substr($snippet, 0, 300) . '…';
+            }
+            $locations = array();
+            $terms = wp_get_post_terms($pid, 'wcp_context');
+            if (!is_wp_error($terms)) {
+                foreach ($terms as $t) {
+                    $path = get_term_meta($t->term_id, 'wcp_cached_path', true);
+                    $locations[] = html_entity_decode($path ?: $t->name, ENT_QUOTES, 'UTF-8');
+                }
+            }
+            $location = !empty($locations) ? implode('; ', $locations) : '(unfiled)';
+            $candidates[$pid] = array(
+                'title'    => $p->post_title,
+                'location' => $location,
+            );
+            $listing .= "ID {$pid}: \"{$p->post_title}\" — " . ($snippet !== '' ? $snippet : '(no description)')
+                      . " [currently under: {$location}]\n";
+        }
+
+        $mission_context = WCP_Mission_Loader::instance()->get_mission_context($page_id);
+        $mission_text = trim(($mission_context['global'] ?? '') . "\n" . ($mission_context['page'] ?? ''));
+
+        $max = self::FIND_RELATED_MAX_RESULTS;
+        $sys = "You are helping organise a personal knowledge base. The user has a section (heading) and wants to "
+             . "find EXISTING items elsewhere that also belong under it. Below is the section, examples of items "
+             . "already in it, and a list of candidate items with their IDs and where they currently live. Pick only "
+             . "candidates that genuinely belong in this section — be selective; returning none is fine. Items can "
+             . "live in several sections at once, so an item's current location is not a reason to exclude it. "
+             . "Return ONLY a JSON array, at most {$max} entries, best match first: "
+             . "[{\"id\": <candidate ID>, \"reason\": \"<one short sentence>\"}, ...]. Use [] if nothing fits.";
+        if (trim($prompt) !== '') {
+            $sys .= " The user has also given this guidance — follow it: " . trim($prompt);
+        }
+        $usr = "Section: {$heading_path}\n"
+             . "Section description: " . ($heading_desc !== '' ? $heading_desc : '(none)') . "\n"
+             . "Mission/goal:\n" . ($mission_text !== '' ? $mission_text : '(none set)') . "\n\n"
+             . "Items already in this section:\n" . (!empty($existing_titles) ? '- ' . implode("\n- ", $existing_titles) : '(none yet)') . "\n\n"
+             . "Candidates:\n" . $listing;
+
+        $ai_client = WCP_AI_Client::instance();
+        $response = $ai_client->request_with_conversation($sys, $usr, array(), 4096, 120);
+        if (is_wp_error($response)) {
+            return $response;
+        }
+        if (($response['stop_reason'] ?? null) === 'max_tokens') {
+            return new WP_Error('response_truncated', 'The AI response was cut off before it finished. Try again, or narrow the scope.');
+        }
+
+        $parsed = $this->parse_json_response($response['content']);
+        if (is_wp_error($parsed)) {
+            return $parsed;
+        }
+        $picked = is_array($parsed) ? $parsed : array();
+
+        // AI guardrail: keep only IDs that were actually offered, de-duplicated
+        // and capped — the model cannot propose an item outside the pack.
+        $accepted_ids = array();
+        $matches = array();
+        foreach ($picked as $entry) {
+            $id = (int) (is_array($entry) ? ($entry['id'] ?? 0) : $entry);
+            if (!$id || !isset($candidates[$id]) || isset($accepted_ids[$id])) {
+                continue;
+            }
+            $accepted_ids[$id] = true;
+            $matches[] = array(
+                'id'     => $id,
+                'reason' => is_array($entry) ? sanitize_text_field((string) ($entry['reason'] ?? '')) : '',
+            );
+            if (count($matches) >= $max) {
+                break;
+            }
+        }
+
+        $logger = WCP_AI_Logger::instance();
+        $log_action_id = $logger->log_action(array(
+            'action_type'     => 'find_related_items',
+            'user_id'         => $user_id,
+            'model'           => $response['model'],
+            'prompt'          => $sys . "\n\n" . $usr,
+            'input_context'   => array(
+                'heading_id'     => $heading_id,
+                'heading_term'   => $heading_term_id,
+                'selected_pages' => $selected_pages,
+                'pool_size'      => count($pool_ids),
+                'shortlisted_by' => $shortlisted_by,
+                'candidate_ids'  => array_keys($candidates),
+            ),
+            'output_snapshot' => array('raw' => $response['content'], 'validated' => $matches),
+            'context_post_id' => $heading_id,
+        ));
+
+        if (empty($matches)) {
+            return array(
+                'outcome'   => 'find_related_items',
+                'proposals' => array(),
+                'batch_id'  => null,
+                'message'   => 'No related items found in this scope.',
+            );
+        }
+
+        $batch_id  = wp_generate_uuid4();
+        $proposals = array();
+        foreach ($matches as $index => $m) {
+            $proposal_id = wp_generate_uuid4();
+            $proposal = array(
+                'proposal_id'      => $proposal_id,
+                'batch_id'         => $batch_id,
+                'index'            => $index,
+                'action_type'      => 'associate_item',
+                'item_id'          => $m['id'],
+                'heading_id'       => $heading_id,
+                'context_term_id'  => $heading_term_id,
+                'reason'           => $m['reason'],
+                'current_contexts' => $candidates[$m['id']]['location'],
+                'item'             => array(
+                    'title'     => $candidates[$m['id']]['title'],
+                    'permalink' => get_permalink($m['id']),
+                ),
+                'page_id'          => $page_id,
+                'conversation_id'  => $conversation_id,
+                'created_at'       => current_time('mysql'),
+            );
+            set_transient('wcp_proposal_' . $proposal_id, $proposal, HOUR_IN_SECONDS);
+            $proposals[] = $proposal;
+        }
+
+        set_transient('wcp_batch_' . $batch_id, array(
+            'proposal_ids'    => array_column($proposals, 'proposal_id'),
+            'page_id'         => $page_id,
+            'conversation_id' => $conversation_id,
+            'log_action_id'   => $log_action_id,
+        ), HOUR_IN_SECONDS);
+
+        return array(
+            'outcome'   => 'find_related_items',
+            'proposals' => $proposals,
+            'batch_id'  => $batch_id,
+            'scope'     => $scope_labels,
+            'metadata'  => array('model' => $response['model'], 'tokens' => $response['usage'] ?? null, 'shortlisted_by' => $shortlisted_by),
+        );
+    }
+
     /**
      * Brainstorm: for each item in scope, riffs on it per the user's
      * instruction (or "brainstorm related ideas" by default) and proposes
@@ -3541,7 +3858,7 @@ class WCP_AI_Actions {
         // erroring on the coarse edit_posts gate's own territory.
         $proposal_action_type = $proposal['action_type'] ?? '';
         $auth_target_id = null;
-        if ($proposal_action_type === 'edit_item') {
+        if ($proposal_action_type === 'edit_item' || $proposal_action_type === 'associate_item') {
             $auth_target_id = (int) ($proposal['item_id'] ?? 0);
         } elseif ($proposal_action_type !== 'extract_memories') {
             $auth_target_id = (int) $page_id;
@@ -3551,6 +3868,37 @@ class WCP_AI_Actions {
             if (is_wp_error($auth)) {
                 return $auth;
             }
+        }
+
+        // Find related items (find_related_items): ADD the heading's context
+        // term to an existing item. Additive only — the item's other
+        // contexts are preserved. Both IDs come from the stored proposal.
+        if ($proposal_action_type === 'associate_item') {
+            $item_id = (int) ($proposal['item_id'] ?? 0);
+            $term_id = (int) ($proposal['context_term_id'] ?? 0);
+            $item    = get_post($item_id);
+            $term    = get_term($term_id, 'wcp_context');
+            if (!$item || $item->post_type !== 'post' || !$term || is_wp_error($term)) {
+                delete_transient('wcp_proposal_' . $proposal_id);
+                return new WP_Error('invalid_proposal', 'Item or heading no longer exists');
+            }
+            $current = wp_get_post_terms($item_id, 'wcp_context', array('fields' => 'ids'));
+            if (is_wp_error($current)) {
+                return $current;
+            }
+            $current = array_map('intval', $current);
+            if (!in_array($term_id, $current, true)) {
+                $set = wp_set_post_terms($item_id, array_merge($current, array($term_id)), 'wcp_context');
+                if (is_wp_error($set)) {
+                    return $set;
+                }
+            }
+            delete_transient('wcp_proposal_' . $proposal_id);
+            return array(
+                'created_posts' => array(),
+                'updated_posts' => array($item_id),
+                'message'       => 'Item added to heading',
+            );
         }
 
         // Get or create context term for this page

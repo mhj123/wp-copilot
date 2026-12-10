@@ -1027,8 +1027,9 @@ class WCP_REST_API {
         $model_override  = $request->get_param('model') ?: null;
         $thinking_budget = max( 0, (int) ( $request->get_param('thinking_budget') ?? 0 ) );
 
-        // Validate required params
-        if (!$action_type || !$prompt) {
+        // Validate required params. find_related_items is driven by the
+        // heading + scope; a prompt is optional extra guidance.
+        if (!$action_type || (!$prompt && $action_type !== 'find_related_items')) {
             return rest_ensure_response(array(
                 'success' => false,
                 'message' => 'Missing required parameters (action_type, prompt)',
@@ -1150,6 +1151,22 @@ class WCP_REST_API {
 
             case 'brainstorm_subitems':
                 $result = $ai_actions->brainstorm_subitems($prompt, $page_id, $context_mode, $selected_pages, $conversation_id, $heading_id);
+                break;
+
+            case 'find_related_items':
+                if (!$heading_id) {
+                    return rest_ensure_response(array('success' => false, 'message' => 'heading_id is required'));
+                }
+                $auth = WCP_REST_Auth::require_object($heading_id, 'edit_post');
+                if (is_wp_error($auth)) {
+                    return $auth;
+                }
+                $result = $ai_actions->find_related_items(
+                    $heading_id,
+                    $context_mode === 'select' ? (array) $selected_pages : array(),
+                    (string) $prompt,
+                    $conversation_id
+                );
                 break;
 
             case 'taxonomy_outline':
@@ -1449,7 +1466,22 @@ class WCP_REST_API {
         $updated_posts = array();
         $ai_actions = WCP_AI_Actions::instance();
 
+        // Batches that carry their audit-log row ID get accept/dismiss
+        // decisions written back to it. Read the item IDs now, before the
+        // proposal transients are consumed below.
+        $log_action_id = $batch['log_action_id'] ?? '';
+        $decision_item_ids = array();
+        if ($log_action_id) {
+            foreach ($all_proposal_ids as $pid) {
+                $p = get_transient('wcp_proposal_' . $pid);
+                $decision_item_ids[$pid] = $p ? (int) ($p['item_id'] ?? 0) : 0;
+            }
+        }
+
         if ($decision === 'dismiss') {
+            if ($log_action_id) {
+                WCP_AI_Logger::instance()->log_decisions($log_action_id, array(), array_values(array_filter($decision_item_ids)));
+            }
             // Dismiss all proposals in batch
             foreach ($all_proposal_ids as $pid) {
                 delete_transient('wcp_proposal_' . $pid);
@@ -1497,6 +1529,23 @@ class WCP_REST_API {
 
             // Clean up batch
             delete_transient('wcp_batch_' . $batch_id);
+
+            if ($log_action_id) {
+                $failed_pids   = array_column($errors, 'proposal_id');
+                $accepted_log  = array();
+                $dismissed_log = array();
+                foreach ($decision_item_ids as $pid => $iid) {
+                    if (!$iid) {
+                        continue;
+                    }
+                    if (in_array($pid, $selected_proposal_ids, false) && !in_array($pid, $failed_pids, true)) {
+                        $accepted_log[] = $iid;
+                    } else {
+                        $dismissed_log[] = $iid;
+                    }
+                }
+                WCP_AI_Logger::instance()->log_decisions($log_action_id, $accepted_log, $dismissed_log);
+            }
 
             $created_count = count($created_posts);
             $updated_count = count($updated_posts);

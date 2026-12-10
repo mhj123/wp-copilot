@@ -191,8 +191,10 @@
                 this.searchPages($(e.target).val());
             });
 
-            // Page selection
-            $(document).on('change', '.wcp-page-checkbox input', (e) => {
+            // Page selection. Tree handlers are scoped to the widget's own
+            // picker: the same tree markup is reused by WCPScopePicker
+            // (scope-picker.js) elsewhere on the page, which keeps its own state.
+            $(document).on('change', '.wcp-ai-page-picker .wcp-page-checkbox input', (e) => {
                 this.togglePageSelection(
                     parseInt($(e.target).val()),
                     $(e.target).is(':checked')
@@ -200,7 +202,7 @@
             });
 
             // Tree toggle
-            $(document).on('click', '.wcp-tree-toggle', (e) => {
+            $(document).on('click', '.wcp-ai-page-picker .wcp-tree-toggle', (e) => {
                 const $toggle = $(e.target);
                 const $item = $toggle.closest('.wcp-page-tree-item');
                 const expanded = $toggle.data('expanded');
@@ -215,7 +217,7 @@
             });
 
             // Page options change
-            $(document).on('change', '.wcp-page-options input', (e) => {
+            $(document).on('change', '.wcp-ai-page-picker .wcp-page-options input', (e) => {
                 const $item = $(e.target).closest('.wcp-page-tree-item');
                 const pageId = parseInt($item.data('page-id'));
                 const option = $(e.target).hasClass('include-children') ? 'include_children' : 'include_items';
@@ -505,7 +507,7 @@
          * Toggle page selection
          */
         togglePageSelection: function(pageId, selected) {
-            const $item = $('.wcp-page-tree-item[data-page-id="' + pageId + '"]');
+            const $item = $('.wcp-ai-page-picker .wcp-page-tree-item[data-page-id="' + pageId + '"]');
             const $options = $item.find('> .wcp-page-options');
 
             if (selected) {

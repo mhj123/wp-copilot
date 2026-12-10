@@ -446,6 +446,45 @@ class WCP_Context_Builder {
     }
 
     /**
+     * wcp_context term IDs covering a page's scope: the page's own term plus
+     * its headings, and — when $include_subpages — every descendant term
+     * (sub-pages and their headings). Without $include_subpages, sub-page
+     * terms are skipped even though they are taxonomy children of the page.
+     *
+     * @param int  $page_id
+     * @param bool $include_subpages
+     * @return int[]
+     */
+    public function get_scope_term_ids($page_id, $include_subpages = true) {
+        $term = WCP_Taxonomy_Sync::instance()->get_term_for_ref('page', (int) $page_id);
+        if (!$term || is_wp_error($term)) {
+            return array();
+        }
+        $term_id  = (int) (is_object($term) ? $term->term_id : $term);
+        $term_ids = array($term_id);
+
+        if ($include_subpages) {
+            $children = get_term_children($term_id, 'wcp_context');
+            if (!is_wp_error($children)) {
+                $term_ids = array_merge($term_ids, array_map('intval', $children));
+            }
+        } else {
+            $direct = get_terms(array(
+                'taxonomy'   => 'wcp_context',
+                'hide_empty' => false,
+                'parent'     => $term_id,
+                'fields'     => 'ids',
+                'meta_query' => array(array('key' => 'wcp_ref_type', 'value' => 'wcp_heading')),
+            ));
+            if (!is_wp_error($direct)) {
+                $term_ids = array_merge($term_ids, array_map('intval', $direct));
+            }
+        }
+
+        return array_values(array_unique($term_ids));
+    }
+
+    /**
      * Items belonging to one heading only (not the whole page) — the
      * heading-scoped counterpart to get_page_items(). Headings have no
      * sub-headings, so unlike get_page_items() there are no descendant

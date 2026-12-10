@@ -1328,7 +1328,8 @@ jQuery(document).ready(function($) {
         generate_structure: 'Describe the items to generate under this heading…',
         iterate_items: 'Describe how every item under this heading should be rewritten — any format, structure, tone, or example you want applied…',
         spot_gaps: 'Optional: describe what this section should cover — leave blank to let the AI infer from context.',
-        brainstorm_subitems: 'Optional: how should each item in this section be riffed on, e.g. "double-click on the items, to expand them out", "brainstorm additional ideas related to this", "turn these pain points into feature ideas" — leave blank to just brainstorm related ideas.'
+        brainstorm_subitems: 'Optional: how should each item in this section be riffed on, e.g. "double-click on the items, to expand them out", "brainstorm additional ideas related to this", "turn these pain points into feature ideas" — leave blank to just brainstorm related ideas.',
+        find_related_items: 'Optional: guidance on what counts as related, e.g. "only tasks", "anything about onboarding" — leave blank to let the AI judge from the heading.'
     };
 
     $(document).on('click', '.wcp-page-ai-chip', function() {
@@ -1341,6 +1342,26 @@ jQuery(document).ready(function($) {
         $panel.find('.wcp-page-ai-chip').removeClass('active');
         $chip.addClass('active');
         $form.data('action', action).show();
+
+        // find_related_items: show the scope picker (default: this page +
+        // sub-pages) and relabel the submit button; other chips hide it.
+        var $scope  = $form.find('.wcp-related-scope');
+        var $submit = $form.find('button[type="submit"]');
+        if (action === 'find_related_items' && $scope.length && window.WCPScopePicker) {
+            if (!$scope.data('picker')) {
+                $scope.data('picker', new WCPScopePicker($scope, {
+                    initial: [{ page_id: $panel.data('page-id'), include_children: true }],
+                    showIncludeItems: false
+                }));
+            }
+            $scope.show();
+            if (!$submit.data('orig-label')) { $submit.data('orig-label', $submit.text()); }
+            $submit.text('Find');
+        } else {
+            $scope.hide();
+            if ($submit.data('orig-label')) { $submit.text($submit.data('orig-label')); }
+        }
+
         $form.find('.wcp-page-ai-prompt-input')
             .attr('placeholder', placeholders[action] || '')
             .focus();
@@ -1349,6 +1370,7 @@ jQuery(document).ready(function($) {
     $(document).on('click', '.wcp-page-ai-prompt-cancel', function() {
         var $panel = $(this).closest('.wcp-page-ai-panel');
         $panel.find('.wcp-page-ai-prompt-form').hide().find('.wcp-page-ai-prompt-input').val('');
+        $panel.find('.wcp-related-scope').hide();
         $panel.find('.wcp-page-ai-chip').removeClass('active');
     });
 
@@ -1377,7 +1399,7 @@ jQuery(document).ready(function($) {
                 prompt = '(no instruction specified)';
             } else if (action === 'brainstorm_subitems') {
                 prompt = 'Brainstorm related ideas.';
-            } else {
+            } else if (action !== 'find_related_items') {
                 return;
             }
         }
@@ -1393,6 +1415,14 @@ jQuery(document).ready(function($) {
         if (headingId) {
             ajaxData.heading_id = headingId;
         }
+        if (action === 'find_related_items') {
+            // Scope from the panel's picker; no pages selected = whole corpus.
+            var picker = $form.find('.wcp-related-scope').data('picker');
+            var scope  = picker ? picker.getSelection() : [];
+            ajaxData.context_mode   = scope.length ? 'select' : 'corpus';
+            ajaxData.selected_pages = scope;
+            $form.find('.wcp-related-scope').hide();
+        }
 
         $.ajax({
             url: wcpThemeData.restUrl + '/ai/actions/execute',
@@ -1407,6 +1437,8 @@ jQuery(document).ready(function($) {
                 var result = response.result || {};
                 if (result.outcome === 'create_structure') {
                     wcpRenderPageStructureProposal($result, result.batch_id, result.plan || {});
+                } else if (result.outcome === 'find_related_items') {
+                    wcpRenderRelatedItemsProposal($result, result.batch_id, result.proposals || [], result.message);
                 } else if ((result.outcome === 'spot_gaps' || result.outcome === 'iterate_items' || result.outcome === 'brainstorm_subitems') && result.proposals && result.proposals.length) {
                     $result.hide().empty();
                     wcpRenderBrainstormAfter($('.wcp-brainstorm-after'), $('.wcp-items-section'), result.batch_id, result.proposals);
@@ -1421,6 +1453,93 @@ jQuery(document).ready(function($) {
 
         $form.hide().find('.wcp-page-ai-prompt-input').val('');
         $('.wcp-page-ai-chip').removeClass('active');
+    });
+
+    // Render find_related_items proposals: existing items the AI thinks
+    // belong under this heading. Opt-in — every row starts UNCHECKED; only
+    // ticked rows are accepted, which adds this heading to the item's
+    // Contexts (never removes any). Unticked rows are logged as dismissed.
+    function wcpRenderRelatedItemsProposal($result, batchId, proposals, message) {
+        var esc = function(s) { return $('<span>').text(s == null ? '' : s).html(); };
+        if (!batchId || !proposals.length) {
+            $result.html('<p class="wcp-page-ai-empty">' + esc(message || 'No related items found in this scope.') + '</p>');
+            return;
+        }
+        var html = '<div class="wcp-related">'
+                 + '<p class="wcp-related-intro">Tick the items to add under this heading. They keep their existing pages/headings.</p>'
+                 + '<ul class="wcp-related-list">';
+        proposals.forEach(function(p) {
+            var item = p.item || {};
+            html += '<li class="wcp-related-row"><label>'
+                  + '<input type="checkbox" class="wcp-related-cb" data-proposal-id="' + esc(p.proposal_id) + '">'
+                  + '<span class="wcp-related-body">'
+                  + '<a class="wcp-related-title" href="' + esc(item.permalink || '#') + '" target="_blank" rel="noopener">' + esc(item.title) + '</a>'
+                  + (p.reason ? '<span class="wcp-related-reason">' + esc(p.reason) + '</span>' : '')
+                  + '<span class="wcp-related-location">currently under: ' + esc(p.current_contexts || '(unfiled)') + '</span>'
+                  + '</span></label></li>';
+        });
+        html += '</ul><div class="wcp-related-actions">'
+              + '<label class="wcp-related-all"><input type="checkbox" class="wcp-related-all-cb"> Select all</label>'
+              + '<button type="button" class="wcp-btn wcp-btn-primary wcp-btn-sm wcp-related-accept-btn" disabled>Add selected to this heading</button>'
+              + '<button type="button" class="wcp-edit-link wcp-related-dismiss-btn">dismiss</button>'
+              + '</div></div>';
+        $result.data('batch-id', batchId).html(html);
+    }
+
+    function wcpRelatedSyncButton($result) {
+        var n = $result.find('.wcp-related-cb:checked').length;
+        $result.find('.wcp-related-accept-btn').prop('disabled', !n)
+            .text(n ? 'Add ' + n + ' to this heading' : 'Add selected to this heading');
+    }
+
+    $(document).on('change', '.wcp-page-ai-result .wcp-related-cb', function() {
+        wcpRelatedSyncButton($(this).closest('.wcp-page-ai-result'));
+    });
+
+    $(document).on('change', '.wcp-page-ai-result .wcp-related-all-cb', function() {
+        var $result = $(this).closest('.wcp-page-ai-result');
+        $result.find('.wcp-related-cb').prop('checked', $(this).is(':checked'));
+        wcpRelatedSyncButton($result);
+    });
+
+    $(document).on('click', '.wcp-related-accept-btn', function() {
+        var $btn    = $(this);
+        var $result = $btn.closest('.wcp-page-ai-result');
+        var ids = $result.find('.wcp-related-cb:checked').map(function() { return $(this).data('proposal-id'); }).get();
+        if (!ids.length) { return; }
+        $btn.prop('disabled', true).text('Applying…');
+        $.ajax({
+            url: wcpThemeData.restUrl + '/ai/proposals/decide',
+            method: 'POST',
+            data: { batch_id: $result.data('batch-id'), decision: 'accept', selected_proposal_ids: ids },
+            beforeSend: function(xhr) { xhr.setRequestHeader('X-WP-Nonce', wcpThemeData.nonce); },
+            success: function(response) {
+                if (response.success) {
+                    location.reload();
+                } else {
+                    wcpRelatedSyncButton($result);
+                    alert(response.message || 'Could not apply changes.');
+                }
+            },
+            error: function() {
+                wcpRelatedSyncButton($result);
+                alert('Connection error.');
+            }
+        });
+    });
+
+    $(document).on('click', '.wcp-related-dismiss-btn', function() {
+        var $result = $(this).closest('.wcp-page-ai-result');
+        var batchId = $result.data('batch-id');
+        if (batchId) {
+            $.ajax({
+                url: wcpThemeData.restUrl + '/ai/proposals/decide',
+                method: 'POST',
+                data: { batch_id: batchId, decision: 'dismiss' },
+                beforeSend: function(xhr) { xhr.setRequestHeader('X-WP-Nonce', wcpThemeData.nonce); }
+            });
+        }
+        $result.removeData('batch-id').hide().empty();
     });
 
     // Render a structure proposal (new headings + placed items) for review,
