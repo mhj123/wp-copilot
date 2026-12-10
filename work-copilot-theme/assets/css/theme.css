@@ -2828,6 +2828,21 @@ a.wcp-tag:hover {
     order: 99;
 }
 
+/* Verbatim excerpts (Find references) are saved as markdown blockquotes */
+.wcp-item-description blockquote,
+.wcp-item-content blockquote,
+.wcp-fri-desc blockquote {
+    border-left: 3px solid #c9ced8;
+    margin: 6px 0 2px;
+    padding: 2px 12px;
+    color: #444;
+    font-style: italic;
+}
+.wcp-fri-desc blockquote p,
+.wcp-item-description blockquote p {
+    margin: 0;
+}
+
 .wcp-item-description p,
 .wcp-item-description ul,
 .wcp-item-description ol {

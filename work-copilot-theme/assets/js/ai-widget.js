@@ -313,12 +313,16 @@
                 const $msg = $(e.currentTarget).closest('.wcp-ai-query-confirm');
                 const query = $msg.find('.wcp-ai-query-input').val().trim();
                 if (!query) { return; }
-                const includeRelevance = $msg.find('.wcp-ai-query-relevance').prop('checked');
-                const includeSummary = $msg.find('.wcp-ai-query-summarize').prop('checked');
-                if (!includeRelevance && !includeSummary) { return; }
+                // One output style per search: verbatim excerpts (the server's
+                // include_relevance path) or a condensed long-form summary
+                // (include_summary). Exactly one is sent.
+                const style = $msg.find('.wcp-ai-query-style').val() === 'summary' ? 'summary' : 'excerpts';
+                const includeRelevance = style === 'excerpts';
+                const includeSummary = style === 'summary';
                 const instruction = $msg.data('instruction');
                 const provider = $msg.find('.wcp-ai-query-provider').val() || 'exa';
                 try { localStorage.setItem('wcpRefProvider', provider); } catch (err) {}
+                try { localStorage.setItem('wcpRefStyle', style); } catch (err) {}
                 $msg.remove();
                 this.runReferenceSearch(instruction, query, includeRelevance, includeSummary, provider);
             });
@@ -1135,6 +1139,10 @@
             try { return localStorage.getItem('wcpRefProvider') || 'exa'; } catch (err) { return 'exa'; }
         },
 
+        getSavedRefStyle: function() {
+            try { return localStorage.getItem('wcpRefStyle') === 'summary' ? 'summary' : 'excerpts'; } catch (err) { return 'excerpts'; }
+        },
+
         renderQueryConfirm: function(instruction, query) {
             const $container = $('.wcp-ai-messages');
             const $message = $('<div>').addClass('wcp-ai-message wcp-ai-message-assistant wcp-ai-query-confirm');
@@ -1153,16 +1161,12 @@
             );
             $message.append(
                 $('<div>').addClass('wcp-ai-query-options')
-                    .append(
-                        $('<label>').addClass('wcp-ai-query-option')
-                            .append($('<input>').attr({ type: 'checkbox', class: 'wcp-ai-query-relevance' }).prop('checked', true))
-                            .append(' ' + 'Describe relevance')
-                    )
-                    .append(
-                        $('<label>').addClass('wcp-ai-query-option')
-                            .append($('<input>').attr({ type: 'checkbox', class: 'wcp-ai-query-summarize' }))
-                            .append(' ' + 'Summarise content')
-                    )
+                    .append($('<label>').addClass('wcp-ai-query-option').text('Output ')
+                        .append($('<select>').addClass('wcp-ai-query-style')
+                            .attr('title', 'Verbatim excerpts: the source’s own relevant passages, each with a one-line gloss. Long-form summary: a condensed, topic-focused summary of the source.')
+                            .append($('<option>').val('excerpts').text('Verbatim excerpts'))
+                            .append($('<option>').val('summary').text('Long-form summary'))
+                            .val(this.getSavedRefStyle())))
             );
             $message.append(
                 $('<div>').addClass('wcp-ai-query-actions')
@@ -1179,10 +1183,11 @@
          * Find references, step 3: run the actual search (Exa or OpenAlex) with the
          * (possibly edited) query, bypassing re-derivation server-side.
          *
-         * @param {boolean} includeRelevance Create the short "describe
-         *   relevance" item per finding (the original behaviour).
-         * @param {boolean} includeSummary   Create a second, separate item
-         *   per finding: a faithful long-form summary of its full content.
+         * The picker sends exactly one of these two true:
+         * @param {boolean} includeRelevance Verbatim excerpts per finding
+         *   (quotes with one-line glosses). Server param name is historical.
+         * @param {boolean} includeSummary   A condensed, topic-focused
+         *   long-form summary of each finding's full content instead.
          */
         runReferenceSearch: function(instruction, query, includeRelevance, includeSummary, provider) {
             this.showLoading(true, 'Searching for references…');
@@ -1466,9 +1471,12 @@
                             .text([item.meta.authors, item.meta.venue, item.meta.year,
                                    item.meta.cited_by !== undefined ? 'cited by ' + item.meta.cited_by : '',
                                    item.meta.is_oa ? 'open access' : ''].filter(Boolean).join(' · ')) : '',
-                        $('<div>')
-                            .addClass('wcp-ai-proposal-content')
-                            .text(item.content),
+                        // Web-search references carry markdown (verbatim excerpts as
+                        // blockquotes), so show them as saved. wcpSafeMarkdown runs
+                        // marked + DOMPurify; everything else stays plain text.
+                        (item.source_type === 'web_search' && typeof window.wcpSafeMarkdown === 'function')
+                            ? $('<div>').addClass('wcp-ai-proposal-content').html(window.wcpSafeMarkdown(item.content || ''))
+                            : $('<div>').addClass('wcp-ai-proposal-content').text(item.content),
                         item.item_type ? $('<div>')
                             .addClass('wcp-ai-proposal-meta')
                             .html('<strong>Type:</strong> ' + item.item_type) : ''
