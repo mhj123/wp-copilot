@@ -256,6 +256,21 @@ class WCP_Context_Builder {
                 }
                 break;
 
+            case 'item':
+                // Brainstorm chat: the item's page hierarchy, plus the item itself
+                // and its subitems (capped) — nothing else from the page.
+                $context['pages'] = array_reverse($this->collect_parent_contexts($page_id));
+                $item_id = isset($options['item_id']) ? (int) $options['item_id'] : 0;
+                $item = $item_id ? get_post($item_id) : null;
+                if ($item && $item->post_type === 'post') {
+                    $rows = array($item);
+                    $rows = array_merge($rows, get_posts(array('post_type' => 'post', 'post_parent' => $item_id, 'posts_per_page' => 30, 'post_status' => 'publish', 'orderby' => array('menu_order' => 'ASC', 'date' => 'ASC'))));
+                    foreach ($rows as $row) {
+                        $context['items'][] = array('id' => $row->ID, 'title' => $row->post_title, 'content' => $row->post_content, 'date' => $row->post_date);
+                    }
+                }
+                break;
+
             case 'page':
             default:
                 // Default: current page + parent hierarchy

@@ -1044,12 +1044,14 @@ class WCP_REST_API {
         $context_mode = $request->get_param('context_mode') ?? 'page';
         $heading_id = (int) $request->get_param('heading_id');
         $selected_pages = $request->get_param('selected_pages') ?? array();
+        // Item scope (Brainstorm mode): the item chat context and brainstorm_item both act on one item.
+        $brainstorm_item_id = (int) $request->get_param('item_id');
         $model_override  = $request->get_param('model') ?: null;
         $thinking_budget = max( 0, (int) ( $request->get_param('thinking_budget') ?? 0 ) );
 
-        // Validate required params. find_related_items is driven by the
-        // heading + scope; a prompt is optional extra guidance.
-        if (!$action_type || (!$prompt && $action_type !== 'find_related_items')) {
+        // Validate required params. find_related_items and brainstorm_item are
+        // driven by the heading/item they target; a prompt is optional steering.
+        if (!$action_type || (!$prompt && !in_array($action_type, array('find_related_items', 'brainstorm_item'), true))) {
             return rest_ensure_response(array(
                 'success' => false,
                 'message' => 'Missing required parameters (action_type, prompt)',
@@ -1098,7 +1100,30 @@ class WCP_REST_API {
         switch ($action_type) {
             case 'chat':
             case 'chat_qa':
-                $result = $ai_actions->chat_qa($prompt, $page_id, $context_mode, $selected_pages, $conversation_id);
+                if ($brainstorm_item_id) {
+                    $auth = WCP_REST_Auth::require_object($brainstorm_item_id, 'edit_post');
+                    if (is_wp_error($auth)) {
+                        return $auth;
+                    }
+                }
+                $result = $ai_actions->chat_qa($prompt, $page_id, $context_mode, $selected_pages, $conversation_id, $brainstorm_item_id);
+                break;
+
+            case 'brainstorm_item':
+                if (!$brainstorm_item_id) {
+                    return rest_ensure_response(array('success' => false, 'message' => 'item_id is required'));
+                }
+                $auth = WCP_REST_Auth::require_object($brainstorm_item_id, 'edit_post');
+                if (is_wp_error($auth)) {
+                    return $auth;
+                }
+                $result = $ai_actions->brainstorm_item(
+                    $brainstorm_item_id,
+                    sanitize_key((string) $request->get_param('brainstorm_mode')),
+                    // The chat box doubles as an optional steer; the "(none)" placeholder means no steer.
+                    $prompt === '(none)' ? '' : (string) $prompt,
+                    $conversation_id
+                );
                 break;
 
             case 'research_list_references':
@@ -1494,7 +1519,8 @@ class WCP_REST_API {
         if ($log_action_id) {
             foreach ($all_proposal_ids as $pid) {
                 $p = get_transient('wcp_proposal_' . $pid);
-                $decision_item_ids[$pid] = $p ? (int) ($p['item_id'] ?? 0) : 0;
+                // Existing-item proposals log the item ID; new-item proposals (no ID yet) log their title.
+                $decision_item_ids[$pid] = $p ? ((int) ($p['item_id'] ?? 0) ?: (string) ($p['item']['title'] ?? '')) : 0;
             }
         }
 
@@ -1581,7 +1607,7 @@ class WCP_REST_API {
             // payload, so a partly-failed batch reported plain success. Surface
             // them: the count goes in the message, the detail in the response.
             if (!empty($errors)) {
-                $message .= ', ' . count($errors) . ' failed';
+                $message .= ', ' . count($errors) . ' failed (' . $errors[0]['error'] . ')';
             }
 
             $response = array(

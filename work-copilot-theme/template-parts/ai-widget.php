@@ -15,8 +15,15 @@ if (!is_user_logged_in() || !get_option('wcp_ai_enabled', false)) {
 // single page — passed in via get_template_part(..., array('embedded' => true)).
 $embedded = !empty($args['embedded']);
 
+// Item mode (Brainstorm): the widget on a single item's View post screen, with
+// Brainstorm chips and a conversation keyed on the item itself.
+$item_id   = !empty($args['item_id']) ? (int) $args['item_id'] : 0;
+$item_mode = !$embedded && $item_id > 0 && get_post_type($item_id) === 'post';
+
 if ($embedded) {
     $page_id = 0;
+} elseif ($item_mode) {
+    $page_id = wcp_theme_item_primary_page_id($item_id); // for mission context; may be 0
 } else {
     // Get current page ID
     global $post;
@@ -43,7 +50,7 @@ if (empty($saved_prompts)) {
 }
 ?>
 
-<div id="wcp-ai-widget" class="wcp-ai-widget<?php echo $embedded ? ' wcp-ai-widget--embedded' : ' minimized'; ?>">
+<div id="wcp-ai-widget" class="wcp-ai-widget<?php echo $embedded ? ' wcp-ai-widget--embedded' : ($item_mode ? ' wcp-ai-widget--item' : ' minimized'); ?>">
     <!-- Floating toggle button (when minimized) — not used in embedded mode -->
     <button type="button" class="wcp-ai-toggle" aria-label="Open AI Assistant">
         <span class="dashicons dashicons-format-chat"></span>
@@ -57,7 +64,7 @@ if (empty($saved_prompts)) {
                 <button type="button" class="wcp-ai-expand" aria-label="Expand to full screen">
                     <span class="dashicons dashicons-fullscreen-alt"></span>
                 </button>
-                <h3><?php _e('AI Assistant', 'work-copilot'); ?></h3>
+                <h3><?php echo $item_mode ? esc_html(sprintf(__('Brainstorm: %s', 'work-copilot'), wp_trim_words(get_the_title($item_id), 6, '…'))) : __('AI Assistant', 'work-copilot'); ?></h3>
             </div>
             <div class="wcp-ai-header-actions">
                 <button type="button" class="wcp-ai-minimize" aria-label="Minimize">
@@ -72,12 +79,17 @@ if (empty($saved_prompts)) {
         <!-- Context selector -->
         <div class="wcp-ai-context-selector">
             <label><?php _e('Context:', 'work-copilot'); ?></label>
-            <select id="wcp-ai-context-mode" class="wcp-ai-context-dropdown">
-                <?php if (!$embedded) : ?>
+            <select id="wcp-ai-context-mode" class="wcp-ai-context-dropdown"<?php echo $item_mode ? ' disabled' : ''; ?>>
+                <?php if ($item_mode) : ?>
+                <option value="item"><?php echo esc_html(sprintf(__('This item: %s', 'work-copilot'), get_the_title($item_id))); ?></option>
+                <?php endif; ?>
+                <?php if (!$embedded && !$item_mode) : ?>
                 <option value="page"><?php echo esc_html(sprintf(__('This Page: %s', 'work-copilot'), get_the_title($page_id))); ?></option>
                 <?php endif; ?>
+                <?php if (!$item_mode) : ?>
                 <option value="corpus"<?php selected($embedded); ?>><?php _e('Entire Corpus (RAG)', 'work-copilot'); ?></option>
                 <option value="select"><?php _e('Select Pages...', 'work-copilot'); ?></option>
+                <?php endif; ?>
             </select>
         </div>
 
@@ -123,6 +135,28 @@ if (empty($saved_prompts)) {
             </div>
         </div>
 
+        <?php if ($item_mode) : ?>
+        <!-- Brainstorm chips: one click = one mode, run against this item. Results come
+             back as proposals (or a display-only reply); nothing is written until accepted.
+             Text typed in the box below is passed along as an optional steer. -->
+        <div class="wcp-ai-brainstorm-chips">
+            <div class="wcp-ai-brainstorm-section">
+                <span class="wcp-ai-brainstorm-section-label"><?php _e('Develop', 'work-copilot'); ?></span>
+                <button type="button" class="wcp-ai-brainstorm-chip" data-mode="riff" title="<?php esc_attr_e('Alternative angles, variations and adjacent ideas, as subitems', 'work-copilot'); ?>"><?php _e('Riff on item', 'work-copilot'); ?></button>
+                <button type="button" class="wcp-ai-brainstorm-chip" data-mode="expand" title="<?php esc_attr_e('Build out the description', 'work-copilot'); ?>"><?php _e('Make comprehensive', 'work-copilot'); ?></button>
+                <button type="button" class="wcp-ai-brainstorm-chip" data-mode="research" title="<?php esc_attr_e('Search the web; propose description additions with citations, plus subitems', 'work-copilot'); ?>"><?php _e('Web research', 'work-copilot'); ?></button>
+            </div>
+            <div class="wcp-ai-brainstorm-section">
+                <span class="wcp-ai-brainstorm-section-label"><?php _e('Stress-test', 'work-copilot'); ?></span>
+                <button type="button" class="wcp-ai-brainstorm-chip" data-mode="questions" title="<?php esc_attr_e('Unknowns, assumptions to test, what to find out', 'work-copilot'); ?>"><?php _e('Open questions & gaps', 'work-copilot'); ?></button>
+                <button type="button" class="wcp-ai-brainstorm-chip" data-mode="challenge" title="<?php esc_attr_e('Risks, counter-arguments and failure modes', 'work-copilot'); ?>"><?php _e('Challenge it', 'work-copilot'); ?></button>
+            </div>
+            <div class="wcp-ai-brainstorm-section">
+                <span class="wcp-ai-brainstorm-section-label"><?php _e('Position', 'work-copilot'); ?></span>
+                <button type="button" class="wcp-ai-brainstorm-chip" data-mode="mission_fit" title="<?php esc_attr_e('How this serves your goal and mission, and what is missing', 'work-copilot'); ?>"><?php _e('Goal & mission fit', 'work-copilot'); ?></button>
+            </div>
+        </div>
+        <?php else : ?>
         <!-- Action toggles — select one to set the intent for the next send -->
         <div class="wcp-ai-action-chips">
             <?php if ($embedded) : ?>
@@ -161,6 +195,7 @@ if (empty($saved_prompts)) {
             <?php endif; ?>
             <?php endif; ?>
         </div>
+        <?php endif; ?>
 
 
         <!-- Conversation view -->
@@ -177,7 +212,7 @@ if (empty($saved_prompts)) {
                     id="wcp-ai-prompt"
                     class="wcp-ai-prompt"
                     rows="3"
-                    placeholder="<?php _e('Ask a question or describe what you need...', 'work-copilot'); ?>"
+                    placeholder="<?php echo $item_mode ? esc_attr__('Ask about this item, or type a steer and then click a chip…', 'work-copilot') : esc_attr__('Ask a question or describe what you need...', 'work-copilot'); ?>"
                 ></textarea>
                 <div class="wcp-ai-input-actions">
                     <button type="button" id="wcp-ai-save-prompt" class="wcp-ai-save-btn" title="<?php _e('Save as chip', 'work-copilot'); ?>">
@@ -258,6 +293,9 @@ if (empty($saved_prompts)) {
         pageId: <?php echo absint($page_id); ?>,
         pageName: <?php echo wp_json_encode($embedded ? '' : get_the_title($page_id)); ?>,
         embedded: <?php echo $embedded ? 'true' : 'false'; ?>,
+        mode: <?php echo wp_json_encode($item_mode ? 'item' : 'page'); ?>,
+        itemId: <?php echo (int) ($item_mode ? $item_id : 0); ?>,
+        itemTitle: <?php echo wp_json_encode($item_mode ? get_the_title($item_id) : ''); ?>,
         restUrl: <?php echo wp_json_encode(rest_url('work-copilot/v1')); ?>,
         delegationRestUrl: <?php echo wp_json_encode(rest_url('wcp-delegation/v1')); ?>,
         delegationEnabled: <?php echo (class_exists('WCPD_Delegation_Manager') && get_option('wcpd_enabled') === '1') ? 'true' : 'false'; ?>,
