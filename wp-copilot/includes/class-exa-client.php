@@ -58,9 +58,14 @@ class WCP_Exa_Client {
             'query'         => $query,
             'numResults'    => $num_results,
             'contents'      => array(
+                // Several query-ranked passages per source: these are the raw
+                // material the model quotes from (see
+                // WCP_AI_Actions::research_synthesize_finding_summaries), so
+                // they need to be big enough to hold real, quotable text.
                 'highlights' => array(
-                    'numSentences'     => 1,
-                    'highlightsPerUrl' => 1,
+                    'query'            => $query,
+                    'numSentences'     => 2,
+                    'highlightsPerUrl' => 3,
                 ),
             ),
         );
@@ -98,13 +103,12 @@ class WCP_Exa_Client {
         foreach ($data['results'] as $result) {
             $snippet = '';
             if (!empty($result['highlights']) && is_array($result['highlights'])) {
-                // Despite highlightsPerUrl:1 capping this to a single string,
                 // Exa's numSentences appears to apply PER query-term match
                 // location within the source document, not to the highlight
-                // as a whole — a doc with several match locations comes back
-                // as multiple long sentence-windows concatenated together
-                // (observed up to ~4000 chars from a single "highlight").
-                // Cap it ourselves rather than trust the API to bound it.
+                // as a whole, so one highlight can run long (observed up to
+                // ~4000 chars). Passages are joined with " … " and the whole
+                // snippet is capped below rather than trusting the API to
+                // bound it.
                 $snippet = implode(' … ', $result['highlights']);
             } elseif (!empty($result['text'])) {
                 $snippet = mb_substr($result['text'], 0, 400);
@@ -120,7 +124,7 @@ class WCP_Exa_Client {
             $findings[] = array(
                 'title'   => $result['title'] ?? $result['url'] ?? 'Untitled',
                 'url'     => $result['url'] ?? '',
-                'snippet' => $this->truncate_snippet(trim($snippet), 500),
+                'snippet' => $this->truncate_snippet(trim($snippet), 2500),
                 // Structured fields for display (only present for publication results).
                 'meta'    => array_filter(array(
                     'authors' => sanitize_text_field($result['author'] ?? ''),

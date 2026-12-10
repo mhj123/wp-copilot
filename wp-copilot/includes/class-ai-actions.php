@@ -738,13 +738,20 @@ class WCP_AI_Actions {
      * find_references_for_item() (item-level) — same findings-to-items
      * conversion, only the query/grounding that produced $findings differs.
      */
+    /** Max verbatim excerpts kept per reference. */
+    const REFERENCE_MAX_EXCERPTS = 3;
+
     /**
-     * One Claude call over all findings, asking for two things per finding:
-     * what the source actually SAYS about the topic (quoting verbatim where
-     * the excerpt supports it) and why it's relevant. Replaces showing Exa's
-     * raw excerpt verbatim. Returns an array of {content, relevance} in the
-     * same order as $findings (missing/failed entries fall back to an empty
-     * array, handled by the caller via format_finding_summary()).
+     * One Claude call over all findings, extracting what each source actually
+     * SAYS about the topic as verbatim excerpts, each with a one-line
+     * condensed gloss. Returns an array in the same order as $findings, each
+     * entry `array('excerpts' => [['quote' => ..., 'gloss' => ...], ...])`.
+     *
+     * AI guardrail: every quote is verified against the source text the model
+     * was given (verify_excerpts()) and dropped if it isn't really there, so
+     * a paraphrase or invented passage can never be saved as a quote. An entry
+     * can therefore come back with an empty `excerpts` list — callers decide
+     * the fallback. If the AI call itself fails, an empty array is returned.
      */
     private function research_synthesize_finding_summaries($findings, $topic) {
         if (empty($findings)) {
@@ -752,45 +759,169 @@ class WCP_AI_Actions {
         }
 
         $listing = '';
+        $source_texts = array();
         foreach ($findings as $i => $finding) {
+            $text = trim((string) ($finding['snippet'] ?? ''));
+            if (!empty($finding['abstract']) && strpos($text, $finding['abstract']) === false) {
+                $text .= "\n" . $finding['abstract'];
+            }
+            $source_texts[$i] = $text;
             $listing .= ($i + 1) . ". Title: " . ($finding['title'] ?? '') . "\n   URL: " . ($finding['url'] ?? '') . "\n";
-            if (!empty($finding['snippet'])) {
-                $listing .= "   Excerpt: " . $finding['snippet'] . "\n";
+            if ($text !== '') {
+                $listing .= "   Source text: " . $text . "\n";
             }
             $listing .= "\n";
         }
 
-        $sys = "For each numbered search result below, produce two fields:\n"
-             . "1. \"content\": what the source actually SAYS about the topic — grounded in, and quoting verbatim "
-             . "where possible (in quotation marks), the passage(s) in the excerpt that mention or bear on the "
-             . "topic. Write this as direct reporting of the source's content, not a description of the source — "
-             . "do not start with phrases like \"This source describes...\" or \"The text explains...\"; state "
-             . "what it says. If the excerpt has no text bearing directly on the topic, say so plainly rather "
-             . "than inventing a passage.\n"
-             . "2. \"relevance\": 1 sentence on what kind of source this is (e.g. a biography entry, an academic "
-             . "paper, an archive record) and why it's relevant to the topic.\n"
-             . "Base both fields only on the title/URL/excerpt given — do not invent details the excerpt doesn't "
-             . "support. Do not repeat the title or URL; those are shown separately. Return ONLY a valid JSON "
-             . "array of objects, exactly one per result, in the same order, shape: "
-             . '[{"content": "...", "relevance": "..."}]' . ". No text before or after.";
+        $sys = "For each numbered search result below, extract what the source actually SAYS about the topic. "
+             . "For each result return up to " . self::REFERENCE_MAX_EXCERPTS . " excerpts, each with two fields:\n"
+             . "1. \"quote\": a passage copied VERBATIM, character for character, from that result's Source text — "
+             . "the sentences that bear most directly on the topic. Do not paraphrase, reword, correct or combine "
+             . "sentences. You may use \"...\" inside a quote only to skip text between two verbatim pieces. Prefer "
+             . "one to three sentences per quote.\n"
+             . "2. \"gloss\": one short sentence condensing what that quote says about the topic, stated directly "
+             . "in the source's own terms. Do not start with \"This source...\" or \"The text...\" and do not "
+             . "comment on what kind of source it is or how authoritative it is.\n"
+             . "Use only the Source text given for each result — never invent, complete or extend text. Separate "
+             . "passages within the Source text are divided by \" … \"; never join text across that divider in "
+             . "one quote. If a result's Source text contains nothing that bears on the topic, return an empty "
+             . "excerpts array for it. Do not repeat the title or URL. Return ONLY a valid JSON array with exactly "
+             . "one object per result, in the same order, shape: "
+             . '[{"excerpts": [{"quote": "...", "gloss": "..."}]}]' . ". No text before or after.";
         $usr = "Topic: {$topic}\n\nResults:\n{$listing}";
 
-        $response = WCP_AI_Client::instance()->request_with_conversation($sys, $usr, array(), 1536, 60);
+        $response = WCP_AI_Client::instance()->request_with_conversation($sys, $usr, array(), 3072, 90);
         if (is_wp_error($response)) {
             return array();
         }
         $parsed = $this->parse_json_response($response['content']);
-        return (!is_wp_error($parsed) && is_array($parsed)) ? $parsed : array();
+        if (is_wp_error($parsed) || !is_array($parsed)) {
+            return array();
+        }
+
+        $results = array();
+        foreach ($findings as $i => $finding) {
+            $raw = (isset($parsed[$i]) && is_array($parsed[$i]) && isset($parsed[$i]['excerpts']) && is_array($parsed[$i]['excerpts']))
+                ? $parsed[$i]['excerpts']
+                : array();
+            $results[$i] = array('excerpts' => $this->verify_excerpts($raw, $source_texts[$i]));
+        }
+        return $results;
     }
 
     /**
-     * Combine a {content, relevance} pair from research_synthesize_finding_summaries()
-     * into the two-paragraph body used for a reference item — what the source
-     * says first, why it's relevant second. Also accepts a plain string, for
-     * defensiveness against a model response that skips the object shape.
+     * Normalise text for verbatim-quote matching: decode entities, fold curly
+     * quotes/dashes/nbsp, lowercase, collapse whitespace. Matching is
+     * deliberately forgiving about typography but nothing else.
+     */
+    private function normalise_for_quote_match($text) {
+        $text = html_entity_decode((string) $text, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+        $text = strtr($text, array(
+            "\u{2018}" => "'", "\u{2019}" => "'", "\u{201C}" => '"', "\u{201D}" => '"',
+            "\u{2013}" => '-', "\u{2014}" => '-', "\u{00A0}" => ' ',
+        ));
+        $text = mb_strtolower($text, 'UTF-8');
+        return trim(preg_replace('/\s+/u', ' ', $text));
+    }
+
+    /**
+     * AI guardrail for Find references: keep only excerpts whose quote really
+     * appears in $source_text. A quote may contain "..." / "…" to skip text;
+     * it is split on those, and every fragment of 20+ characters must be found
+     * in the source. At least one such fragment is required, so a quote can't
+     * pass by being nothing but ellipses and short filler. Capped at
+     * REFERENCE_MAX_EXCERPTS. Returns clean [{quote, gloss}] (tags stripped).
+     */
+    private function verify_excerpts($excerpts, $source_text) {
+        $haystack = $this->normalise_for_quote_match($source_text);
+        if ($haystack === '' || !is_array($excerpts)) {
+            return array();
+        }
+
+        $verified = array();
+        foreach ($excerpts as $ex) {
+            if (!is_array($ex) || empty($ex['quote']) || !is_string($ex['quote'])) {
+                continue;
+            }
+            $quote = trim(wp_strip_all_tags($ex['quote']));
+            // preg (not trim()) with /u: trim()'s character list is byte-wise
+            // and would corrupt multibyte quote characters.
+            $quote = preg_replace('/^[\s"“”]+|[\s"“”]+$/u', '', $quote);
+            $fragments = preg_split('/\s*(?:\.{3}|…)\s*/u', $quote);
+            $checked = 0;
+            $ok = true;
+            foreach ($fragments as $fragment) {
+                $needle = trim($this->normalise_for_quote_match($fragment), " \"'.,;:");
+                if (mb_strlen($needle) < 20) {
+                    continue;
+                }
+                $checked++;
+                if (mb_strpos($haystack, $needle) === false) {
+                    $ok = false;
+                    break;
+                }
+            }
+            if (!$ok || $checked === 0) {
+                continue;
+            }
+            $verified[] = array(
+                'quote' => preg_replace('/\s+/u', ' ', $quote),
+                'gloss' => trim(preg_replace('/\s+/u', ' ', wp_strip_all_tags((string) ($ex['gloss'] ?? '')))),
+            );
+            if (count($verified) >= self::REFERENCE_MAX_EXCERPTS) {
+                break;
+            }
+        }
+        return $verified;
+    }
+
+    /**
+     * Fallback when no model excerpt survives verification (or the AI call
+     * failed): the longest raw passage from the source snippet. It is genuine
+     * source text, so it is shown as an un-glossed quote — never invented.
+     */
+    private function fallback_excerpts_from_snippet($snippet) {
+        $passages = preg_split('/\s+…\s+/u', trim((string) $snippet));
+        $best = '';
+        foreach ($passages as $passage) {
+            $passage = trim($passage);
+            if (mb_strlen($passage) > mb_strlen($best)) {
+                $best = $passage;
+            }
+        }
+        if ($best === '') {
+            return array();
+        }
+        if (mb_strlen($best) > 600) {
+            $best = rtrim(mb_substr($best, 0, 600), " .,;:") . '…';
+        }
+        return array(array('quote' => $best, 'gloss' => ''));
+    }
+
+    /**
+     * Render verified excerpts as markdown for a reference item body: each
+     * quote as a blockquote, its one-line gloss beneath. Also accepts a plain
+     * string (older data / defensive), returned tag-stripped.
      */
     private function format_finding_summary($summary) {
+        if (is_array($summary) && isset($summary['excerpts']) && is_array($summary['excerpts'])) {
+            $blocks = array();
+            foreach ($summary['excerpts'] as $ex) {
+                $quote = trim(preg_replace('/\s+/u', ' ', wp_strip_all_tags((string) ($ex['quote'] ?? ''))));
+                if ($quote === '') {
+                    continue;
+                }
+                $block = '> ' . $quote;
+                $gloss = trim(wp_strip_all_tags((string) ($ex['gloss'] ?? '')));
+                if ($gloss !== '') {
+                    $block .= "\n\n" . $gloss;
+                }
+                $blocks[] = $block;
+            }
+            return implode("\n\n", $blocks);
+        }
         if (is_array($summary)) {
+            // Legacy {content, relevance} shape.
             $content = trim(wp_strip_all_tags((string) ($summary['content'] ?? '')));
             $relevance = trim(wp_strip_all_tags((string) ($summary['relevance'] ?? '')));
             return trim($content . ($content !== '' && $relevance !== '' ? "\n\n" : '') . $relevance);
@@ -821,21 +952,26 @@ class WCP_AI_Actions {
             $seen_titles[$title_key] = true;
 
             $domain = wp_parse_url($url, PHP_URL_HOST) ?: $url;
-            $summary = isset($summaries[$i]) ? $this->format_finding_summary($summaries[$i]) : '';
-            $body = $summary !== '' ? sanitize_textarea_field($summary) : wp_kses_post($finding['snippet'] ?? '');
+            // Verified excerpts (verbatim quote + one-line gloss) as markdown.
+            // If the model returned none that survive verification, or the AI
+            // call failed, fall back to the longest raw passage from the
+            // source — genuine text, shown as an un-glossed quote.
+            $excerpts = $summaries[$i]['excerpts'] ?? array();
+            if (empty($excerpts)) {
+                $excerpts = $this->fallback_excerpts_from_snippet($finding['snippet'] ?? '');
+            }
+            $summary = $this->format_finding_summary(array('excerpts' => $excerpts));
+            // Already tag-stripped by format_finding_summary(); sanitize_textarea_field
+            // keeps the "> " blockquote markers (wp_kses_post would turn them into &gt;).
+            $body = sanitize_textarea_field($summary);
 
-            // Kept split (not just the combined $body above) so accept-time
-            // handling can build two separate items for item-level Find
-            // References: a general Summary for the Library page, and a
-            // topic-grounded excerpt filed under the triggering item. Page-
-            // level Find References still uses the combined $body as one item.
-            $raw_summary = $summaries[$i] ?? array();
-            $summary_content = is_array($raw_summary) ? trim(wp_strip_all_tags((string) ($raw_summary['content'] ?? ''))) : '';
-            $summary_relevance = is_array($raw_summary) ? trim(wp_strip_all_tags((string) ($raw_summary['relevance'] ?? ''))) : '';
-
+            // summary_content is the same excerpt markdown, kept as its own field
+            // so accept-time handling can file it in two places for item-level
+            // Find References: the Library paper page's reference item, and a
+            // topic note under the triggering item. Page-level uses $body as one item.
             $items[] = array(
                 'title' => $title,
-                'content' => "{$body}\n\nSource: {$domain} — {$url}",
+                'content' => $body !== '' ? "{$body}\n\nSource: {$domain} — {$url}" : "Source: {$domain} — {$url}",
                 'item_type' => 'reference',
                 'url' => $url,
                 'domain' => $domain,
@@ -843,19 +979,19 @@ class WCP_AI_Actions {
                 'provider' => $finding['provider'] ?? 'exa',
                 'meta' => $finding['meta'] ?? array(),
                 'topic' => $query,
-                'summary_content' => $summary_content !== '' ? sanitize_textarea_field($summary_content) : '',
-                'summary_relevance' => $summary_relevance !== '' ? sanitize_textarea_field($summary_relevance) : '',
+                'summary_content' => $body,
             );
         }
         return $items;
     }
 
     /**
-     * "Summarise content" option for Find References: a faithful, long-form
-     * summary of each finding's actual source text — not the topic-grounded
-     * short blurb research_findings_to_items() produces. Fetches full text
-     * per finding up front (proposal time, not accept time) so the proposal
-     * the user reviews already shows the real long-form summary.
+     * "Long-form summary" output style for Find References: a condensed,
+     * topic-focused summary of each finding's actual source text — the
+     * alternative to the verbatim excerpts research_findings_to_items()
+     * produces. Fetches full text per finding up front (proposal time, not
+     * accept time) so the proposal the user reviews already shows the real
+     * summary.
      */
     private function research_findings_to_full_summary_items($findings, $query) {
         $full_texts = array();
@@ -919,9 +1055,9 @@ class WCP_AI_Actions {
 
     /**
      * One Claude call over all findings with fetched full text, asking for a
-     * faithful, long-form summary of what each source actually contains —
-     * not a topic-grounded excerpt. Companion to
-     * research_synthesize_finding_summaries() (the short relevance-style
+     * condensed, topic-focused summary of each source — synthesised around
+     * the topic rather than walking the page in order. Companion to
+     * research_synthesize_finding_summaries() (the verbatim-excerpts
      * version). Returns an array of summary strings keyed by the same index
      * as $findings; a missing/failed entry is simply absent from the array.
      *
@@ -942,19 +1078,30 @@ class WCP_AI_Actions {
             $listing .= "   Full text:\n" . mb_substr($full_texts[$i], 0, 12000) . "\n\n";
         }
 
-        $sys = "For each numbered source below, write a faithful, long-form summary (several paragraphs) of what "
-             . "the source's full text actually says — its content, not its relevance to any particular topic. "
-             . "Cover the source's main points, structure, and any specifics (names, dates, findings, claims) it "
-             . "gives, in the order the source presents them where that makes sense. Do not editorialise, do not "
-             . "explain why it matters, and do not add information the text doesn't contain. Base the summary "
-             . "only on the full text given for that source.\n"
+        $sys = "For each numbered source below, write a condensed, topic-focused summary of what the source's full "
+             . "text says. This is a SUMMARY, not a walkthrough: synthesise, do not reproduce the page.\n"
+             . "- Organise it around the topic: what the source says about the topic, plus only the minimum "
+             . "surrounding context needed to understand that. Group related points by theme rather than "
+             . "following the source's order.\n"
+             . "- For lists, changelogs, indexes and the like, itemise only the entries that bear on the topic and "
+             . "collapse everything else into a single summarising sentence (e.g. \"Earlier entries cover indexing "
+             . "and facet fixes\"). Never list every entry.\n"
+             . "- Stay faithful: keep names, dates, versions, numbers and defined terms exactly as the source states "
+             . "them. Do not add anything the text doesn't contain, do not editorialise, and do not explain why it "
+             . "matters.\n"
+             . "- Length: roughly 150-400 words per source — shorter for a short source, and never more than about "
+             . "a quarter of the length of the source text.\n"
+             . "- State the content directly; do not open with \"This page...\" or \"This article...\". Markdown is "
+             . "fine: short paragraphs, bullets only for genuine lists, bold used sparingly.\n"
+             . "Base each summary only on the full text given for that source.\n"
              . "Return ONLY a valid JSON array of strings, exactly one per source, in the same order: "
              . '["summary 1", "summary 2", ...]' . ". No text before or after.";
-        $usr = "Topic (context only, not the framing for the summaries): {$topic}\n\nSources:\n{$listing}";
+        $usr = "Topic: {$topic}\n\nSources:\n{$listing}";
 
-        // Long-form output for potentially several sources at once needs more
-        // headroom than the short relevance-style synthesis call.
-        $max_tokens = min(8192, 1024 * max(1, count($indices)));
+        // ~150-400 words of markdown inside a JSON string is ~900 tokens per
+        // source (measured: a 330-word summary = ~880 output tokens; a 768
+        // budget truncated the JSON and lost every summary), so leave headroom.
+        $max_tokens = min(8192, 1280 * max(1, count($indices)));
         $response = WCP_AI_Client::instance()->request_with_conversation($sys, $usr, array(), $max_tokens, 90);
         if (is_wp_error($response)) {
             return array();
@@ -4189,21 +4336,23 @@ class WCP_AI_Actions {
                     array(array('title' => $item['title'], 'url' => $item['url'], 'snippet' => mb_substr($full_text, 0, 12000))),
                     $topic
                 );
-                if (!empty($summaries[0])) {
+                // Excerpts here are verified against the full text (up to 12,000
+                // chars) inside the synthesis call. If none verify, keep the
+                // proposal-time content rather than overwriting it.
+                if (!empty($summaries[0]['excerpts'])) {
                     $domain = wp_parse_url($item['url'], PHP_URL_HOST) ?: $item['url'];
+                    // Tag-stripped by format_finding_summary(); sanitize_textarea_field
+                    // keeps the "> " blockquote markers.
                     $summary = sanitize_textarea_field($this->format_finding_summary($summaries[0]));
                     // Preserve the original content's trailing Source/Provenance
-                    // lines — just replace the summary paragraph above them.
+                    // lines — just replace the excerpt body above them.
                     $rest = preg_replace('/^.*?(\n\nSource:)/s', '$1', $item['content'], 1);
                     $item['content'] = $summary . ($rest !== $item['content'] ? $rest : "\n\nSource: {$domain} — {$item['url']}");
 
-                    // Refresh the split fields too — the full-text re-summary is
-                    // strictly richer than the original short-snippet version,
-                    // so the two-item split (item-level Find References) should
-                    // use it rather than the shallower proposal-time content.
-                    $raw = $summaries[0];
-                    $item['summary_content'] = is_array($raw) ? trim(wp_strip_all_tags((string) ($raw['content'] ?? ''))) : '';
-                    $item['summary_relevance'] = is_array($raw) ? trim(wp_strip_all_tags((string) ($raw['relevance'] ?? ''))) : '';
+                    // Refresh the split field too — excerpts drawn from the full
+                    // text are richer than the proposal-time snippet ones, so the
+                    // two-item split (item-level Find References) should use them.
+                    $item['summary_content'] = $summary;
                 }
             }
         }
@@ -4297,13 +4446,20 @@ class WCP_AI_Actions {
             }
 
             if (!$summary_item_id) {
-                // Falls back to the combined content if the split "relevance"
-                // field is somehow empty, so this never ships a blank item.
-                $summary_body = !empty($item['summary_relevance']) ? $item['summary_relevance'] : $item['content'];
+                // The reference item holds the verbatim excerpts (+ glosses),
+                // not a "why it's relevant" blurb. Falls back to the combined
+                // content so this never ships a blank item. $item['content']
+                // already ends in its own "Source:" line, so only the
+                // summary_content path needs $source_line appended.
+                //
+                // No wp_kses_post() here: the text was tag-stripped when it was
+                // built (sanitize_textarea_field), and kses would rewrite the
+                // "> " blockquote markers as "&gt;", breaking the markdown.
+                $summary_body = !empty($item['summary_content']) ? $item['summary_content'] . $source_line : $item['content'];
                 $summary_item_id = wp_insert_post(array(
                     'post_type'    => 'post',
                     'post_title'   => sanitize_text_field($paper_title),
-                    'post_content' => wp_kses_post($summary_body . $source_line),
+                    'post_content' => $summary_body,
                     'post_status'  => 'publish',
                     'post_author'  => $user_id,
                 ));
@@ -4372,7 +4528,9 @@ class WCP_AI_Actions {
                     $topic_item_id = wp_insert_post(array(
                         'post_type'    => 'post',
                         'post_title'   => sanitize_text_field($paper_title),
-                        'post_content' => wp_kses_post($item['summary_content'] . $source_line),
+                        // Not wp_kses_post(): summary_content is already tag-stripped,
+                        // and kses would turn the "> " blockquote markers into "&gt;".
+                        'post_content' => $item['summary_content'] . $source_line,
                         'post_status'  => 'publish',
                         'post_author'  => $user_id,
                         'post_parent'  => $parent_item_id_for_ref,

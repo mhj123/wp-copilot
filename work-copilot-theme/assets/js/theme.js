@@ -1963,17 +1963,27 @@ jQuery(document).ready(function($) {
                 $li.append($('<div style="margin:2px 0 0 20px;color:#666;">').text(metaLine));
             }
 
-            // The AI-written description, minus the trailing "Source:" line.
+            // The excerpts (markdown blockquotes + glosses), minus the trailing
+            // "Source:" line. Rendered as markdown; the short version is cut on
+            // the RAW text, at a paragraph boundary where possible, so a quote
+            // is never split mid-markdown.
             var desc = String(it.content || '').split(/\n\nSource:/)[0].trim();
             if (desc) {
-                var short = desc.length > 300 ? desc.slice(0, 300).replace(/\s+\S*$/, '') + '…' : desc;
+                var short = desc;
+                if (desc.length > 600) {
+                    var paras = desc.split(/\n\n/);
+                    short = paras[0];
+                    for (var pi = 1; pi < paras.length && (short + '\n\n' + paras[pi]).length <= 600; pi++) {
+                        short += '\n\n' + paras[pi];
+                    }
+                    if (short.length > 600) {
+                        short = short.slice(0, 600).replace(/\s+\S*$/, '') + '…';
+                    }
+                }
                 var $desc = $('<div class="wcp-fri-desc" style="margin:2px 0 0 20px;color:#444;">')
                     .data('full', desc)
-                    .data('short', short)
-                    .text(short);
-                if (short !== desc) {
-                    $desc.append(' ').append($('<a href="#" class="wcp-fri-desc-toggle" style="color:#4a9eff;">').text('more'));
-                }
+                    .data('short', short);
+                wcpFriShowDesc($desc, short, short !== desc ? 'more' : '');
                 $li.append($desc);
             }
             $list.append($li);
@@ -1995,11 +2005,20 @@ jQuery(document).ready(function($) {
         return $('<a target="_blank" rel="noopener noreferrer">').attr('href', url).text(label);
     }
 
+    // Show a Find-references description as markdown, with an optional
+    // more/less toggle link appended on its own line.
+    function wcpFriShowDesc($d, raw, toggleLabel) {
+        wcpRenderMarkdown($d, raw);
+        if (toggleLabel) {
+            $d.append($('<a href="#" class="wcp-fri-desc-toggle" style="color:#4a9eff;">').text(toggleLabel));
+        }
+    }
+
     $(document).on('click', '.wcp-fri-desc-toggle', function(e) {
         e.preventDefault();
         var $d = $(this).closest('.wcp-fri-desc');
         var expand = $(this).text() === 'more';
-        $d.text($d.data(expand ? 'full' : 'short')).append(' ').append($('<a href="#" class="wcp-fri-desc-toggle" style="color:#4a9eff;">').text(expand ? 'less' : 'more'));
+        wcpFriShowDesc($d, $d.data(expand ? 'full' : 'short'), expand ? 'less' : 'more');
     });
 
     // "Coach me" step 2: render the items/tasks extracted from the (possibly
