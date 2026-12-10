@@ -1,0 +1,888 @@
+/**
+ * MJPM v2 — site skin (warm, light)
+ *
+ * Applies the "MJPM Chat Redesign v2" design language to the whole theme: cream
+ * surfaces, terracotta accent, a light sidebar with a search box, Instrument
+ * Sans + JetBrains Mono, dark pill buttons, soft cards.
+ *
+ * Presentation only. It loads after every other stylesheet (theme.css,
+ * workspace-ui.css, the plugin's public.css) and works mostly by re-pointing the
+ * --wcp-* tokens that workspace-ui.css already uses, then restyling the shell and
+ * the components that hard-code colours. No markup or behaviour depends on it, so
+ * removing this file restores the previous look. The AI widget has its own skin
+ * (ai-widget-v2.css).
+ *
+ * Note: the previous theme tinted each top-level section a different hue via an
+ * inline --wcp-accent (wcp_theme_section_accent() in functions.php, still emitted
+ * on .wcp-theme-container). The design has a single accent, so this file pins
+ * --wcp-accent with !important; delete that one rule to bring the per-section
+ * hues back.
+ */
+
+/* ==========================================================================
+   1. Tokens
+   ========================================================================== */
+/* Tokens live on :root as well as the container: the palette, modals and the
+   AI widget are injected in wp_footer, outside .wcp-theme-container. */
+:root,
+.wcp-theme-container {
+    --wcp-bg: oklch(0.975 0.006 75);
+    --wcp-surface: oklch(0.995 0.003 75);
+    --wcp-surface-muted: oklch(0.965 0.007 75);
+    --wcp-border: oklch(0.9 0.01 70);
+    --wcp-border-strong: oklch(0.87 0.012 70);
+    --wcp-text: oklch(0.22 0.01 85);
+    --wcp-text-muted: oklch(0.52 0.01 85);
+    --wcp-text-faint: oklch(0.62 0.01 85);
+    --wcp-sidebar-width: 248px;
+
+    --mj-accent: oklch(0.52 0.16 40);
+    --mj-accent-hover: oklch(0.44 0.15 40);
+    --mj-accent-soft: oklch(0.75 0.1 40);
+    --mj-fill: oklch(0.96 0.004 85);
+    --mj-fill-warm: oklch(0.965 0.015 60);
+    --mj-dark: oklch(0.24 0.012 60);
+    --mj-dark-hover: oklch(0.32 0.012 60);
+    --mj-user: oklch(0.93 0.03 55);
+    --mj-shadow: 0 1px 2px oklch(0.2 0.01 85 / 0.04);
+    --mj-shadow-lg: 0 1px 2px oklch(0.2 0.01 85 / 0.04), 0 8px 24px oklch(0.2 0.01 85 / 0.05);
+    --mj-font: 'Instrument Sans', system-ui, -apple-system, 'Segoe UI', sans-serif;
+    --mj-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+
+}
+
+.wcp-theme-container {
+    font-family: var(--mj-font);
+    color: var(--wcp-text);
+    background: var(--wcp-bg);
+}
+
+/* The inline style on .wcp-theme-container sets --wcp-accent per section; a
+   stylesheet !important declaration outranks it. */
+:root {
+    --wcp-accent: var(--mj-accent);
+}
+
+.wcp-theme-container {
+    --wcp-accent: var(--mj-accent) !important;
+}
+
+body {
+    background: var(--wcp-bg);
+    font-family: var(--mj-font);
+    color: var(--wcp-text);
+}
+
+.wcp-theme-container a { color: var(--mj-accent); }
+.wcp-theme-container a:hover { color: var(--mj-accent-hover); }
+.wcp-item-content a,
+.wcp-item-description a { color: var(--mj-accent); }
+
+.wcp-theme-container button,
+.wcp-theme-container input,
+.wcp-theme-container select,
+.wcp-theme-container textarea {
+    font-family: var(--mj-font);
+}
+
+.wcp-theme-container button:focus-visible,
+.wcp-theme-container a:focus-visible,
+.wcp-theme-container input:focus-visible,
+.wcp-theme-container select:focus-visible {
+    outline: 2px solid var(--mj-accent-soft);
+    outline-offset: 2px;
+}
+
+/* ==========================================================================
+   2. Sidebar
+   ========================================================================== */
+.wcp-sidebar {
+    display: flex;
+    flex-direction: column;
+    padding: 18px 12px 14px;
+    background: oklch(0.945 0.011 70);
+    border-right: 1px solid var(--wcp-border);
+    color: oklch(0.36 0.012 60);
+}
+
+.wcp-sidebar-header {
+    padding: 4px 8px 18px;
+    border-bottom: 0;
+}
+
+.wcp-sidebar-header h2 {
+    margin: 0;
+    font-size: 16px;
+    letter-spacing: 0.02em;
+}
+
+.wcp-sidebar-logo {
+    gap: 10px;
+    color: oklch(0.2 0.012 60);
+    font-weight: 700;
+}
+
+.wcp-sidebar-logo:hover {
+    color: oklch(0.2 0.012 60);
+    text-decoration: none;
+}
+
+.wcp-sidebar-logo::before {
+    width: 22px;
+    height: 22px;
+    border-radius: 6px;
+    background: oklch(0.6 0.16 40);
+    box-shadow: none;
+}
+
+/* Search box (opens the Cmd/Ctrl+K palette) */
+.wcp-sidebar-search {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    margin: 0 0 16px;
+    padding: 8px 10px;
+    border: 0;
+    border-radius: 8px;
+    background: oklch(0.915 0.013 70);
+    color: oklch(0.5 0.012 60);
+    font: 400 13px/1.3 var(--mj-font);
+    text-align: left;
+    cursor: pointer;
+}
+
+.wcp-sidebar-search:hover {
+    background: oklch(0.905 0.016 70);
+}
+
+.wcp-sidebar-search-label {
+    flex: 1;
+}
+
+.wcp-sidebar-search-kbd {
+    padding: 1px 5px;
+    border: 1px solid oklch(0.84 0.012 70);
+    border-radius: 4px;
+    font: 400 11px/1.4 var(--mj-mono);
+}
+
+.wcp-sidebar-section-label {
+    padding: 0 10px 8px;
+    font: 400 10.5px/1 var(--mj-mono);
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: oklch(0.52 0.012 60);
+}
+
+.wcp-page-navigation {
+    flex: 1;
+    min-height: 0;
+    padding: 0;
+    overflow-y: auto;
+}
+
+.wcp-nav-row {
+    margin: 1px 0;
+    border-radius: 7px;
+}
+
+.wcp-nav-row:hover {
+    background: oklch(0.905 0.016 70);
+}
+
+.wcp-nav-row > a {
+    padding: 7px 8px 7px 2px;
+    color: oklch(0.36 0.012 60);
+    font-size: 14px;
+    font-weight: 400;
+}
+
+.wcp-nav-row:hover > a {
+    color: oklch(0.2 0.012 60);
+    text-decoration: none;
+}
+
+.wcp-nav-toggle {
+    color: oklch(0.58 0.012 60);
+}
+
+/* Current page: a raised white chip, not an accent bar */
+.wcp-page-list li.current-page > .wcp-nav-row {
+    background: var(--wcp-surface);
+    box-shadow: 0 1px 2px oklch(0.3 0.03 60 / 0.08);
+}
+
+.wcp-page-list li.current-page > .wcp-nav-row > a {
+    color: oklch(0.2 0.012 60);
+    font-weight: 600;
+}
+
+.wcp-sidebar-footer {
+    padding: 12px 0 0;
+    border-top: 0;
+}
+
+a.wcp-add-page-btn {
+    min-height: 40px;
+    border-radius: 9px;
+    background: var(--mj-dark);
+    color: oklch(0.97 0.006 75);
+    font: 600 14px/1 var(--mj-font);
+    box-shadow: none;
+}
+
+a.wcp-add-page-btn:hover {
+    background: var(--mj-dark-hover);
+    color: oklch(0.97 0.006 75);
+    filter: none;
+    text-decoration: none;
+}
+
+/* ==========================================================================
+   3. Page frame, titles, breadcrumbs
+   ========================================================================== */
+.wcp-main-content {
+    background: var(--wcp-bg);
+}
+
+.wcp-content-wrapper {
+    padding: 30px 40px 80px;
+}
+
+.wcp-page-header-clean {
+    padding: 0;
+    margin-bottom: 22px;
+}
+
+.wcp-page-header-clean::before {
+    display: none; /* the design has no accent bar beside the title */
+}
+
+.wcp-page-title-clean {
+    margin: 10px 0 0;
+    font-weight: 600;
+    letter-spacing: -0.025em;
+    line-height: 1.1;
+    color: var(--wcp-text);
+}
+
+.wcp-breadcrumbs,
+.wcp-breadcrumb-list {
+    border: 0;
+    background: none;
+    box-shadow: none;
+    padding: 0;
+    border-radius: 0;
+}
+
+.wcp-breadcrumb-link,
+.wcp-breadcrumb-current-text {
+    font-size: 13px;
+    color: var(--wcp-text-muted);
+}
+
+.wcp-breadcrumb-current-text {
+    color: var(--wcp-text);
+    font-weight: 600;
+}
+
+.wcp-breadcrumb-link:hover {
+    color: var(--mj-accent);
+    text-decoration: none;
+}
+
+.wcp-breadcrumb-separator {
+    color: var(--wcp-text-faint);
+}
+
+/* ==========================================================================
+   4. Cards and sections
+   ========================================================================== */
+.wcp-items-section,
+.wcp-page-content-box,
+.wcp-dash-card,
+.wcp-single-item {
+    border: 1px solid var(--wcp-border);
+    border-radius: 12px;
+    background: var(--wcp-surface);
+    box-shadow: var(--mj-shadow);
+}
+
+.wcp-section-header,
+.wcp-items-toolbar,
+.wcp-heading-title-simple {
+    background: var(--wcp-surface-muted);
+}
+
+.wcp-section-label {
+    font-family: var(--mj-mono);
+    font-weight: 500;
+    letter-spacing: 0.08em;
+    color: var(--wcp-text-muted);
+}
+
+.wcp-section-body {
+    color: var(--wcp-text);
+}
+
+.wcp-subpages-section h2,
+.wcp-referenced-in-section h2 {
+    font-family: var(--mj-mono);
+    font-weight: 500;
+    letter-spacing: 0.08em;
+}
+
+/* ==========================================================================
+   5. Sidebar fixes (old dark-sidebar rules in theme.css outrank the basics)
+   ========================================================================== */
+.wcp-theme-container .wcp-sidebar-logo {
+    color: oklch(0.2 0.012 60);
+    font-size: 16px;
+    font-weight: 700;
+    letter-spacing: 0.01em;
+    text-transform: none;
+}
+
+/* theme.css gave every nav link a dark hover fill, a blue left border and extra
+   padding for the old dark sidebar; reset all of it for the light one. */
+.wcp-page-list .wcp-nav-row > a,
+.wcp-page-list li li .wcp-nav-row > a,
+.wcp-page-list > li > .wcp-nav-row > a {
+    display: block;
+    padding: 7px 8px 7px 2px;
+    border-left: 0;
+    background: none;
+    color: oklch(0.36 0.012 60);
+    font-size: 14px;
+    font-weight: 400;
+}
+
+.wcp-page-list .wcp-nav-row > a:hover,
+.wcp-page-list li li .wcp-nav-row > a:hover {
+    background: none;
+    border-left-color: transparent;
+    color: oklch(0.2 0.012 60);
+    text-decoration: none;
+}
+
+.wcp-page-list li.current-page > .wcp-nav-row > a {
+    color: oklch(0.2 0.012 60);
+    font-weight: 600;
+}
+
+.wcp-page-list ul,
+.wcp-page-list .wcp-page-list {
+    padding-left: 0;
+    margin-left: 12px;
+}
+
+/* The ▸ ▾ glyphs aren't in Instrument Sans; use the system font for them */
+.wcp-nav-toggle {
+    font-family: system-ui, -apple-system, 'Segoe UI Symbol', sans-serif;
+    font-size: 11px;
+    color: oklch(0.58 0.012 60);
+    opacity: 1;
+}
+
+/* ==========================================================================
+   6. Buttons and form controls
+   ========================================================================== */
+.wcp-theme-container .wcp-btn {
+    padding: 9px 16px;
+    border: 1px solid transparent;
+    border-radius: 9px;
+    font: 600 14px/1.2 var(--mj-font);
+    text-decoration: none;
+}
+
+.wcp-theme-container .wcp-btn-sm {
+    padding: 6px 12px;
+    font-size: 13px;
+}
+
+.wcp-theme-container .wcp-btn-primary {
+    background: var(--mj-dark);
+    color: oklch(0.97 0.006 75);
+}
+
+.wcp-theme-container .wcp-btn-primary:hover {
+    background: var(--mj-dark-hover);
+    color: oklch(0.97 0.006 75);
+}
+
+.wcp-theme-container .wcp-btn-secondary {
+    background: var(--wcp-surface);
+    border-color: var(--wcp-border-strong);
+    color: var(--wcp-text);
+    font-weight: 500;
+}
+
+.wcp-theme-container .wcp-btn-secondary:hover {
+    background: var(--mj-fill);
+    color: var(--wcp-text);
+    text-decoration: none;
+}
+
+.wcp-theme-container .wcp-btn-danger {
+    background: oklch(0.55 0.17 25);
+    color: #fff;
+}
+
+.wcp-theme-container .wcp-btn-danger:hover {
+    background: oklch(0.48 0.17 25);
+    color: #fff;
+}
+
+.wcp-theme-container .wcp-edit-link {
+    color: var(--wcp-text-muted);
+}
+
+.wcp-theme-container .wcp-edit-link:hover {
+    color: var(--mj-accent);
+}
+
+.wcp-form-control,
+.wcp-inline-select,
+.wcp-due-date-input,
+.wcp-item-title-input {
+    border-color: var(--wcp-border-strong);
+    border-radius: 8px;
+    background: var(--wcp-surface);
+    color: var(--wcp-text);
+}
+
+.wcp-form-control:focus,
+.wcp-item-title-input:focus {
+    border-color: var(--mj-accent-soft);
+    outline: none;
+    box-shadow: 0 0 0 3px oklch(0.75 0.1 40 / 0.2);
+}
+
+.wcp-task-checkbox,
+.wcp-theme-container input[type="checkbox"],
+.wcp-theme-container input[type="radio"] {
+    accent-color: var(--mj-accent);
+}
+
+/* ==========================================================================
+   7. Homepage dashboard
+   ========================================================================== */
+.wcp-dashboard-date {
+    font-weight: 600;
+    letter-spacing: -0.02em;
+    color: var(--wcp-text);
+}
+
+.wcp-dash-tabs {
+    gap: 24px;
+    border-bottom: 1px solid var(--wcp-border);
+}
+
+.wcp-dash-tab {
+    padding: 0 0 12px;
+    margin-bottom: -1px;
+    border-bottom: 2px solid transparent;
+    color: var(--wcp-text-muted);
+    font: 500 14.5px/1.3 var(--mj-font);
+}
+
+.wcp-dash-tab:hover {
+    color: var(--wcp-text);
+}
+
+.wcp-dash-tab.active {
+    border-bottom-color: var(--mj-accent);
+    color: var(--wcp-text);
+    font-weight: 600;
+}
+
+.wcp-theme-container .wcp-dash-task-title,
+.wcp-theme-container .wcp-activity-item-title,
+.wcp-theme-container .wcp-activity-item a,
+.wcp-theme-container .wcp-item-title a {
+    color: var(--wcp-text);
+}
+
+.wcp-theme-container .wcp-dash-task-title:hover,
+.wcp-theme-container .wcp-activity-item a:hover,
+.wcp-theme-container .wcp-item-title a:hover {
+    color: var(--mj-accent);
+    text-decoration: none;
+}
+
+.wcp-theme-container .wcp-activity-page-title {
+    color: var(--wcp-text);
+    font-weight: 600;
+}
+
+.wcp-dash-prio {
+    border-radius: 999px;
+}
+
+.wcp-dash-prio-critical { background: oklch(0.95 0.035 25); color: oklch(0.48 0.16 25); }
+.wcp-dash-prio-high     { background: oklch(0.95 0.045 60); color: oklch(0.48 0.12 55); }
+.wcp-dash-prio-medium   { background: oklch(0.95 0.04 90);  color: oklch(0.46 0.09 85); }
+.wcp-dash-prio-low      { background: var(--mj-fill);        color: var(--wcp-text-muted); }
+
+.wcp-activity-badge {
+    border-radius: 999px;
+    font-family: var(--mj-mono);
+    font-weight: 500;
+}
+
+.wcp-activity-badge--new    { background: oklch(0.95 0.035 155); color: oklch(0.42 0.1 155); }
+.wcp-activity-badge--edited { background: oklch(0.95 0.04 70);   color: oklch(0.46 0.11 65); }
+
+.wcp-dash-cal-today .wcp-dash-cal-day-name { color: var(--mj-accent); }
+.wcp-dash-cal-today .wcp-dash-cal-day-num  { background: var(--mj-accent); }
+.wcp-dynamic-listing-badge { background: var(--mj-dark); }
+
+/* ==========================================================================
+   8. Page content: TOC, notes, items, headings
+   ========================================================================== */
+.wcp-page-toc {
+    border-left-color: var(--mj-accent-soft);
+}
+
+.wcp-theme-container .wcp-page-toc-list a {
+    color: var(--wcp-text-muted);
+}
+
+.wcp-theme-container .wcp-page-toc-list a:hover {
+    color: var(--mj-accent);
+    text-decoration: none;
+}
+
+/* The notes block is a card like the others (header edge-to-edge) */
+.wcp-page-notes-wrap {
+    padding: 0;
+    overflow: hidden;
+    border: 1px solid var(--wcp-border);
+    border-radius: 12px;
+    background: var(--wcp-surface);
+    box-shadow: var(--mj-shadow);
+}
+
+.wcp-page-notes-wrap .wcp-section-body {
+    padding: 16px 18px;
+}
+
+/* Provenance edge: Copilot = terracotta, Hermes = teal (was indigo / teal) */
+.wcp-item-row.wcp-by-copilot,
+.wcp-heading-section.wcp-by-copilot {
+    border-left-color: oklch(0.7 0.12 40);
+}
+
+.wcp-item-row.wcp-by-hermes,
+.wcp-heading-section.wcp-by-hermes {
+    border-left-color: oklch(0.7 0.09 190);
+}
+
+.wcp-item-pinned {
+    border-left-color: oklch(0.75 0.13 75);
+}
+
+.wcp-item-row:hover,
+.wcp-item-row:focus-within {
+    background: oklch(0.985 0.005 75);
+}
+
+.wcp-items-toolbar {
+    background: var(--wcp-surface-muted);
+}
+
+.wcp-filter-group {
+    background: var(--mj-fill);
+    border-color: var(--wcp-border);
+    border-radius: 9px;
+}
+
+.wcp-filter-btn.active,
+.wcp-sort-priority.active {
+    color: var(--wcp-text);
+    background: var(--wcp-surface);
+}
+
+.wcp-heading-title-simple,
+.wcp-theme-container .wcp-heading-title-simple {
+    color: var(--wcp-text);
+    font-weight: 600;
+}
+
+.wcp-pill-context {
+    background: var(--mj-fill-warm);
+    color: var(--mj-accent);
+}
+
+.wcp-pill-source-pdf_upload { background: oklch(0.95 0.03 25); color: oklch(0.5 0.14 25); }
+.wcp-pill-source-web_search { background: var(--mj-fill);      color: var(--wcp-text-muted); }
+
+/* Type / priority badges on the single-item page */
+.wcp-badge {
+    border-radius: 999px;
+    padding: 3px 9px;
+    font-family: var(--mj-mono);
+    font-weight: 500;
+    letter-spacing: 0.04em;
+}
+
+.wcp-type-task     { background: oklch(0.94 0.03 240); color: oklch(0.42 0.1 240); }
+.wcp-type-note     { background: var(--mj-fill);       color: var(--wcp-text-muted); }
+.wcp-type-learning { background: oklch(0.95 0.05 75);  color: oklch(0.46 0.1 70); }
+.wcp-type-spec     { background: oklch(0.94 0.03 310); color: oklch(0.42 0.1 310); }
+
+/* ==========================================================================
+   9. Item / page AI panels (chips like the widget's)
+   ========================================================================== */
+.wcp-item-ai-panel,
+.wcp-page-ai-panel {
+    border: 1px solid var(--wcp-border);
+    border-radius: 10px;
+    background: var(--wcp-surface-muted);
+}
+
+.wcp-item-ai-chip,
+.wcp-page-ai-chip {
+    padding: 4px 12px;
+    border: 1px solid var(--wcp-border-strong);
+    border-radius: 999px;
+    background: var(--wcp-surface);
+    color: var(--wcp-text);
+    font: 500 12px/1.2 var(--mj-font);
+}
+
+.wcp-item-ai-chip:hover,
+.wcp-page-ai-chip:hover {
+    background: var(--wcp-surface);
+    border-color: var(--mj-accent-soft);
+    color: var(--mj-accent-hover);
+}
+
+.wcp-item-ai-chip.active,
+.wcp-page-ai-chip.active {
+    background: var(--mj-dark);
+    border-color: var(--mj-dark);
+    color: #fff;
+}
+
+.wcp-item-ai-result {
+    border-radius: 8px;
+}
+
+.wcp-action-plan-step::before { background: var(--mj-dark); }
+.wcp-ap-title:focus,
+.wcp-ap-desc:focus {
+    border-color: var(--mj-accent-soft);
+}
+
+.wcp-delegation-form .wcp-delegate-instruction { border-color: var(--wcp-border-strong); }
+.wcp-delegation-artifacts a { color: var(--mj-accent); }
+
+.wcp-item-row.wcp-drag-ghost,
+.wcp-heading-group.wcp-drag-ghost {
+    background: var(--mj-fill-warm);
+}
+
+/* ==========================================================================
+   10. Single item + Brainstorm panel
+   ========================================================================== */
+.wcp-theme-container .wcp-belongs-path a {
+    color: var(--wcp-text-muted);
+}
+
+.wcp-theme-container .wcp-belongs-path a:hover {
+    color: var(--mj-accent);
+}
+
+.wcp-single-item .wcp-item-title {
+    font-weight: 600;
+    letter-spacing: -0.02em;
+}
+
+.wcp-item-brainstorm {
+    border-color: var(--wcp-border);
+    border-radius: 12px;
+    background: var(--wcp-surface-muted);
+}
+
+.wcp-scope-picker-summary { border-bottom-color: var(--wcp-border); }
+.wcp-related-scope {
+    border-color: var(--wcp-border);
+    background: var(--wcp-surface);
+}
+
+/* ==========================================================================
+   11. Footer, search, child-page links
+   ========================================================================== */
+.wcp-site-footer {
+    border-top: 1px solid var(--wcp-border);
+    background: transparent;
+    color: var(--wcp-text-muted);
+}
+
+.wcp-site-footer a {
+    color: var(--wcp-text-muted);
+    text-decoration: underline;
+}
+
+.wcp-theme-container .wcp-search-result-header h4 a,
+.wcp-theme-container .wcp-child-page-link,
+.wcp-theme-container .wcp-tree-label {
+    color: var(--wcp-text);
+}
+
+.wcp-theme-container .wcp-search-result-header h4 a:hover,
+.wcp-theme-container a.wcp-tree-label:hover {
+    color: var(--mj-accent);
+}
+
+.wcp-child-page-link:hover {
+    border-color: var(--mj-accent-soft);
+    color: var(--mj-accent);
+}
+
+#wcp-toggle-search:hover { border-color: var(--mj-accent-soft); }
+#wcp-toggle-search.active {
+    background: var(--mj-dark);
+    border-color: var(--mj-dark);
+}
+
+/* theme.css forces white text on the single-item action links (written for the
+   old grey button); give them the new button colours */
+.wcp-theme-container .wcp-item-actions a.wcp-btn-secondary,
+.wcp-theme-container .wcp-item-actions a.wcp-btn-secondary:hover {
+    color: var(--wcp-text);
+}
+
+.wcp-theme-container .wcp-item-actions a.wcp-btn-primary,
+.wcp-theme-container .wcp-item-actions a.wcp-btn-primary:hover {
+    color: oklch(0.97 0.006 75);
+}
+
+.wcp-item-actions {
+    border-top-color: var(--wcp-border);
+}
+
+/* Dashboard card titles and activity group headings */
+.wcp-dash-card-title {
+    font: 500 11px/1.3 var(--mj-mono);
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--wcp-text-muted);
+}
+
+.wcp-theme-container .wcp-activity-page-title a {
+    color: var(--wcp-text);
+}
+
+.wcp-theme-container .wcp-activity-page-title a:hover {
+    color: var(--mj-accent);
+    text-decoration: none;
+}
+
+.wcp-activity-page-count {
+    background: var(--mj-fill);
+    color: var(--wcp-text-muted);
+}
+
+/* ==========================================================================
+   12. Modals and the Cmd/Ctrl+K palette
+   ========================================================================== */
+.wcp-modal-overlay {
+    background: oklch(0.2 0.01 60 / 0.4);
+}
+
+.wcp-modal-box {
+    border: 1px solid var(--wcp-border);
+    border-radius: 14px;
+    background: var(--wcp-surface);
+    color: var(--wcp-text);
+    box-shadow: 0 12px 32px oklch(0.2 0.01 85 / 0.14);
+    font-family: var(--mj-font);
+}
+
+.wcp-modal-box h2 {
+    font-weight: 600;
+    letter-spacing: -0.01em;
+}
+
+.wcp-jump-box {
+    border-radius: 14px;
+}
+
+.wcp-jump-input {
+    border-bottom-color: var(--wcp-border);
+    background: transparent;
+    color: var(--wcp-text);
+    font: 400 16px/1.4 var(--mj-font);
+}
+
+.wcp-jump-result {
+    border-radius: 8px;
+}
+
+.wcp-jump-result:hover {
+    background: var(--mj-fill);
+}
+
+.wcp-jump-result.is-active {
+    background: var(--mj-fill-warm);
+}
+
+.wcp-jump-result-path {
+    font-family: var(--mj-mono);
+    font-size: 11px;
+    color: var(--wcp-text-muted);
+}
+
+.wcp-jump-result-title {
+    color: var(--wcp-text);
+}
+
+/* ==========================================================================
+   13. Story map + slideshow
+   ========================================================================== */
+.wcp-sm-overlay {
+    --wcp-sm-accent: oklch(0.52 0.16 40);
+    --wcp-sm-bg: oklch(0.975 0.006 75);
+    --wcp-sm-surface: oklch(0.995 0.003 75);
+    --wcp-sm-border: oklch(0.9 0.01 70);
+    --wcp-sm-border-strong: oklch(0.87 0.012 70);
+    --wcp-sm-text: oklch(0.22 0.01 85);
+    --wcp-sm-muted: oklch(0.52 0.01 85);
+    font-family: var(--mj-font);
+}
+
+.wcp-sm-btn:hover,
+.wcp-sm-tag {
+    background: var(--mj-fill);
+}
+
+.wcp-sm-col-count,
+.wcp-sm-release-name:hover {
+    background: oklch(0.93 0.008 75);
+}
+
+.wcp-sm-tag-high {
+    background: oklch(0.95 0.035 25);
+    color: oklch(0.48 0.16 25);
+}
+
+.wcp-dash-ctx-inset {
+    color: var(--mj-accent);
+}
+
+/* ==========================================================================
+   14. Small screens (the display / width rules above would otherwise override
+   workspace-ui.css's responsive ones)
+   ========================================================================== */
+@media (max-width: 900px) {
+    .wcp-theme-container { --wcp-sidebar-width: 220px; }
+    .wcp-content-wrapper { padding: 24px 22px 60px; }
+}
+
+@media (max-width: 640px) {
+    .wcp-sidebar { display: none; }
+    .wcp-content-wrapper { padding: 20px 14px 50px; }
+}

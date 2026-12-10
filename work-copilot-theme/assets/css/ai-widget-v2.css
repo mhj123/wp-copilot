@@ -1,0 +1,1135 @@
+/**
+ * AI Widget — MJPM v2 skin (warm, light)
+ *
+ * Follows the "MJPM Chat Redesign v2" design: cream surface, terracotta accent,
+ * dark pill buttons, a centred conversation column with avatar'd replies, and a
+ * composer card whose toolbar holds the mode toggle, context / mission / model
+ * pickers, save-prompt star and send button.
+ *
+ * Presentation only. It is loaded AFTER ai-widget.css and overrides that file's
+ * blue/grey look; every control, id and class the widget JS relies on is
+ * unchanged (the template only regroups them: conversation on top, a bottom dock
+ * with chips + the composer card). It styles all three widget instances: the
+ * homepage Chat tab (--embedded), the page side panel, and Brainstorm's item
+ * mode (--item). Old rules in ai-widget.css that are overridden here can be
+ * pruned later.
+ */
+
+/* ==========================================================================
+   Tokens
+   ========================================================================== */
+.wcp-ai-widget,
+.wcp-ai-modal {
+    --ai-bg: oklch(0.975 0.006 75);
+    --ai-surface: oklch(0.995 0.003 75);
+    --ai-fill: oklch(0.96 0.004 85);
+    --ai-fill-warm: oklch(0.965 0.015 60);
+    --ai-border: oklch(0.9 0.01 70);
+    --ai-border-soft: oklch(0.89 0.012 70);
+    --ai-border-strong: oklch(0.87 0.012 70);
+    --ai-text: oklch(0.22 0.01 85);
+    --ai-text-2: oklch(0.35 0.01 85);
+    --ai-muted: oklch(0.52 0.01 85);
+    --ai-accent: oklch(0.52 0.16 40);
+    --ai-accent-hover: oklch(0.44 0.15 40);
+    --ai-accent-soft: oklch(0.75 0.1 40);
+    --ai-dark: oklch(0.24 0.012 60);
+    --ai-dark-hover: oklch(0.32 0.012 60);
+    --ai-dark-disabled: oklch(0.86 0.01 70);
+    --ai-user: oklch(0.93 0.03 55);
+    --ai-shadow: 0 1px 2px oklch(0.2 0.01 85 / 0.04), 0 8px 24px oklch(0.2 0.01 85 / 0.05);
+    --ai-pop-shadow: 0 12px 32px oklch(0.2 0.01 85 / 0.12);
+    --ai-font: 'Instrument Sans', system-ui, -apple-system, 'Segoe UI', sans-serif;
+    --ai-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+    --ai-col: 780px; /* width of the centred conversation / composer column */
+}
+
+.wcp-ai-widget {
+    font-family: var(--ai-font);
+    color: var(--ai-text);
+    background: var(--ai-bg);
+    border-left: 1px solid var(--ai-border);
+    box-shadow: -8px 0 32px oklch(0.2 0.01 85 / 0.08);
+}
+
+.wcp-ai-widget button,
+.wcp-ai-widget select,
+.wcp-ai-widget textarea,
+.wcp-ai-widget input {
+    font-family: var(--ai-font);
+}
+
+/* Embedded (homepage Chat tab): a quiet card; the tab strip above already titles it */
+.wcp-ai-widget--embedded {
+    border: 1px solid var(--ai-border);
+    border-radius: 14px;
+    box-shadow: none;
+    overflow: hidden;
+}
+
+.wcp-ai-widget--embedded .wcp-ai-header {
+    display: none;
+}
+
+/* Floating bubble (minimized / closed) */
+.wcp-ai-toggle {
+    background: var(--ai-dark);
+    color: #fff;
+}
+
+.wcp-ai-toggle:hover {
+    background: var(--ai-dark-hover);
+}
+
+.wcp-ai-container {
+    background: var(--ai-bg);
+}
+
+/* ==========================================================================
+   Header (side panel / Brainstorm item mode)
+   ========================================================================== */
+.wcp-ai-header {
+    background: var(--ai-bg);
+    border-bottom: 1px solid var(--ai-border);
+    padding: 12px 20px;
+}
+
+.wcp-ai-header h3 {
+    font: 600 14px/1.3 var(--ai-font);
+    letter-spacing: 0.01em;
+    color: var(--ai-text);
+}
+
+.wcp-ai-header-actions button,
+.wcp-ai-expand {
+    color: var(--ai-muted);
+    border-radius: 6px;
+    transition: background 0.15s ease, color 0.15s ease;
+}
+
+.wcp-ai-header-actions button:hover,
+.wcp-ai-expand:hover {
+    color: var(--ai-text);
+    background: var(--ai-fill);
+}
+
+/* ==========================================================================
+   Conversation
+   ========================================================================== */
+.wcp-ai-conversation {
+    background: var(--ai-bg);
+    padding: 0;
+}
+
+.wcp-ai-messages {
+    max-width: var(--ai-col);
+    margin: 0 auto;
+    padding: 28px 28px 20px;
+    gap: 26px;
+}
+
+.wcp-ai-message-content {
+    padding: 0;
+    border-radius: 0;
+    max-width: none;
+    font-size: 15px;
+    line-height: 1.6;
+}
+
+/* You: tinted bubble, right */
+.wcp-ai-message-user {
+    justify-content: flex-end;
+}
+
+.wcp-ai-message-user .wcp-ai-message-content {
+    max-width: 80%;
+    padding: 12px 16px;
+    border-radius: 14px 14px 4px 14px;
+    background: var(--ai-user);
+    color: var(--ai-text);
+}
+
+/* Assistant: avatar + plain text on the page, left. Everything the JS appends to
+   the message (content, "Save as item", query-confirm controls…) sits in column 2. */
+.wcp-ai-message-assistant {
+    display: grid;
+    grid-template-columns: 28px minmax(0, 1fr);
+    column-gap: 14px;
+    align-items: start;
+    justify-content: stretch;
+}
+
+.wcp-ai-message-assistant::before {
+    content: '';
+    grid-column: 1;
+    grid-row: 1;
+    width: 28px;
+    height: 28px;
+    border-radius: 8px;
+    background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 28 28'%3E%3Crect width='28' height='28' rx='8' fill='%23241e1a'/%3E%3Crect x='9' y='9' width='10' height='10' rx='3' fill='%23f08e54'/%3E%3C/svg%3E") center / 28px 28px no-repeat;
+}
+
+.wcp-ai-message-assistant > * {
+    grid-column: 2;
+    min-width: 0;
+}
+
+.wcp-ai-message-assistant .wcp-ai-message-content {
+    background: none;
+    border: 0;
+    border-radius: 0;
+    padding: 0;
+    max-width: none;
+    font-size: 15.5px;
+    line-height: 1.65;
+    color: var(--ai-text);
+}
+
+/* System notices: a quiet centred pill */
+.wcp-ai-message-system .wcp-ai-message-content {
+    background: var(--ai-fill);
+    color: var(--ai-muted);
+    border: 1px solid var(--ai-border);
+    border-radius: 999px;
+    padding: 6px 14px;
+    max-width: 90%;
+    font-size: 12.5px;
+    line-height: 1.5;
+}
+
+/* Hermes (delegation review) */
+.wcp-ai-message-hermes .wcp-ai-message-label {
+    font-family: var(--ai-mono);
+    font-size: 11px;
+    font-weight: 500;
+    letter-spacing: 0.06em;
+    color: var(--ai-accent);
+}
+
+.wcp-ai-message-hermes .wcp-ai-message-content {
+    background: var(--ai-surface);
+    color: var(--ai-text);
+    border: 1px solid var(--ai-border);
+    border-radius: 4px 14px 14px 14px;
+    padding: 12px 16px;
+}
+
+/* "Save as item" — styled like the design's quiet reply actions */
+.wcp-ai-msgsave {
+    margin-top: 6px;
+    text-align: left;
+}
+
+.wcp-ai-widget .wcp-ai-msgsave-open {
+    display: inline-block;
+    height: 28px;
+    line-height: 28px;
+    padding: 0 10px;
+    margin-left: -10px;
+    border-radius: 6px;
+    font: 500 12.5px/28px var(--ai-font);
+    color: var(--ai-muted);
+    opacity: 1;
+    text-decoration: none;
+}
+
+.wcp-ai-widget .wcp-ai-msgsave-open:hover {
+    background: var(--ai-fill);
+    color: var(--ai-text);
+    text-decoration: none;
+}
+
+/* Markdown inside replies */
+.wcp-ai-message-assistant .wcp-ai-message-content h1,
+.wcp-ai-message-assistant .wcp-ai-message-content h2,
+.wcp-ai-message-assistant .wcp-ai-message-content h3,
+.wcp-ai-message-assistant .wcp-ai-message-content h4 {
+    margin: 14px 0 6px;
+    font-size: 17px;
+    font-weight: 600;
+    color: var(--ai-text);
+}
+
+.wcp-ai-message-assistant .wcp-ai-message-content > :first-child {
+    margin-top: 0;
+}
+
+.wcp-ai-message-assistant .wcp-ai-message-content p {
+    margin: 0 0 10px;
+}
+
+.wcp-ai-message-assistant .wcp-ai-message-content ul,
+.wcp-ai-message-assistant .wcp-ai-message-content ol {
+    margin: 6px 0 10px;
+    padding-left: 20px;
+}
+
+.wcp-ai-message-assistant .wcp-ai-message-content li {
+    margin-bottom: 6px;
+}
+
+.wcp-ai-message-assistant .wcp-ai-message-content code {
+    background: var(--ai-fill);
+    padding: 1px 5px;
+    border-radius: 5px;
+    font-family: var(--ai-mono);
+    font-size: 12.5px;
+}
+
+.wcp-ai-message-assistant .wcp-ai-message-content pre {
+    background: var(--ai-fill);
+    padding: 12px 14px;
+    border-radius: 10px;
+}
+
+.wcp-ai-message-assistant .wcp-ai-message-content blockquote {
+    border-left: 3px solid var(--ai-accent-soft);
+    margin: 10px 0;
+    padding: 2px 14px;
+    color: var(--ai-text-2);
+}
+
+.wcp-ai-message-assistant .wcp-ai-message-content a {
+    color: var(--ai-accent);
+}
+
+.wcp-ai-message-assistant .wcp-ai-message-content a:hover {
+    color: var(--ai-accent-hover);
+}
+
+/* ==========================================================================
+   Bottom dock: page picker, chips, composer
+   ========================================================================== */
+.wcp-ai-dock {
+    background: var(--ai-bg);
+    border-top: 0;
+    padding: 0 28px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.wcp-ai-dock > * {
+    width: 100%;
+    max-width: var(--ai-col);
+    margin-left: auto;
+    margin-right: auto;
+    box-sizing: border-box;
+}
+
+/* Chips: suggestion pills */
+.wcp-ai-action-chips {
+    padding: 0;
+    border: 0;
+    background: none;
+    gap: 8px;
+    max-height: 120px; /* three full rows of chips; more scroll */
+    overflow-y: auto;
+}
+
+.wcp-ai-action-chip {
+    display: inline-flex;
+    align-items: center;
+    height: 32px;
+    padding: 0 14px;
+    background: var(--ai-bg);
+    border: 1px solid var(--ai-border-strong);
+    border-radius: 999px;
+    font: 500 13px/1 var(--ai-font);
+    color: var(--ai-text-2);
+    white-space: nowrap;
+}
+
+.wcp-ai-action-chip:hover {
+    background: var(--ai-bg);
+    border-color: var(--ai-accent-soft);
+    color: var(--ai-accent-hover);
+}
+
+/* A chip chosen as the intent for the next send */
+.wcp-ai-action-chip.active {
+    background: var(--ai-dark);
+    border-color: var(--ai-dark);
+    color: #fff;
+}
+
+/* The page side panel has many chips: one compact row that scrolls sideways,
+   rather than a block of wrapped rows eating the conversation's space. */
+.wcp-ai-widget:not(.wcp-ai-widget--embedded) .wcp-ai-action-chips {
+    flex-wrap: nowrap;
+    max-height: none;
+    overflow-x: auto;
+    overflow-y: hidden;
+    padding-bottom: 4px;
+    scrollbar-width: thin;
+}
+
+.wcp-ai-widget:not(.wcp-ai-widget--embedded) .wcp-ai-action-chip {
+    flex: none;
+}
+
+/* Run-immediately chips keep a distinct (warm) look */
+.wcp-ai-action-chip--onboard,
+.wcp-ai-action-chip--canned {
+    background: var(--ai-fill-warm);
+    border-color: var(--ai-accent-soft);
+    color: var(--ai-accent);
+    font-weight: 500;
+}
+
+.wcp-ai-action-chip--onboard:hover,
+.wcp-ai-action-chip--canned:hover {
+    background: var(--ai-fill-warm);
+    border-color: var(--ai-accent);
+    color: var(--ai-accent-hover);
+}
+
+/* Brainstorm chips (item mode) */
+.wcp-ai-brainstorm-chips {
+    padding: 0;
+    border: 0;
+    gap: 6px;
+}
+
+.wcp-ai-brainstorm-section {
+    gap: 8px;
+}
+
+.wcp-ai-brainstorm-section-label {
+    width: 84px;
+    font: 500 10.5px/1 var(--ai-mono);
+    letter-spacing: 0.08em;
+    color: var(--ai-muted);
+}
+
+.wcp-ai-brainstorm-chip {
+    display: inline-flex;
+    align-items: center;
+    height: 32px;
+    padding: 0 14px;
+    background: var(--ai-bg);
+    border: 1px solid var(--ai-border-strong);
+    border-radius: 999px;
+    font: 500 13px/1 var(--ai-font);
+    color: var(--ai-text-2);
+}
+
+.wcp-ai-brainstorm-chip:hover:not(:disabled) {
+    background: var(--ai-bg);
+    border-color: var(--ai-accent-soft);
+    color: var(--ai-accent-hover);
+}
+
+/* Page picker ("Select Pages…") */
+.wcp-ai-page-picker {
+    border: 1px solid var(--ai-border);
+    border-radius: 12px;
+    background: var(--ai-surface);
+    overflow: hidden;
+}
+
+.wcp-ai-page-picker-header {
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--ai-border);
+}
+
+.wcp-ai-page-picker-header input {
+    border: 1px solid var(--ai-border-strong);
+    border-radius: 8px;
+    background: var(--ai-bg);
+    font-size: 13px;
+}
+
+.wcp-ai-page-list {
+    max-height: 160px;
+    padding: 8px 12px;
+}
+
+.wcp-ai-selected-pages {
+    padding: 6px 12px;
+    border-top: 1px solid var(--ai-border);
+    color: var(--ai-muted);
+}
+
+.wcp-page-checkbox:hover {
+    background: var(--ai-fill);
+}
+
+.wcp-page-options {
+    background: var(--ai-bg);
+    border-left-color: var(--ai-accent-soft);
+}
+
+.wcp-tree-toggle:hover {
+    color: var(--ai-accent);
+}
+
+/* Composer card */
+.wcp-ai-composer {
+    container: wcp-composer / inline-size;
+    position: relative; /* anchors the mission popover */
+    display: block;
+    padding: 0;
+    border: 1px solid var(--ai-border-strong);
+    border-radius: 16px;
+    background: var(--ai-surface);
+    box-shadow: var(--ai-shadow);
+    transition: border-color 0.15s ease;
+}
+
+.wcp-ai-composer:focus-within {
+    border-color: var(--ai-accent-soft);
+}
+
+.wcp-ai-prompt {
+    display: block;
+    width: 100%;
+    box-sizing: border-box;
+    min-height: 52px;
+    max-height: 220px;
+    field-sizing: content; /* grows with the text where supported */
+    resize: none;
+    border: 0;
+    border-radius: 16px 16px 0 0;
+    outline: none;
+    box-shadow: none;
+    padding: 14px 18px 4px;
+    background: transparent;
+    font: 400 15.5px/1.5 var(--ai-font);
+    color: var(--ai-text);
+}
+
+.wcp-ai-prompt:focus {
+    border: 0;
+    outline: none;
+    box-shadow: none;
+}
+
+.wcp-ai-prompt::placeholder {
+    color: oklch(0.6 0.01 85);
+}
+
+.wcp-ai-composer-bar {
+    display: flex;
+    flex-wrap: nowrap; /* one row, like the design; the pickers shrink (ellipsis) to fit */
+    align-items: center;
+    gap: 4px;
+    padding: 8px 10px 10px;
+    min-width: 0;
+}
+
+/* A narrow composer (the page side panel is ~450px) wraps onto two rows, so the
+   pickers keep their full labels instead of truncating to "Knowle…" */
+@container wcp-composer (max-width: 560px) {
+    .wcp-ai-composer-bar {
+        flex-wrap: wrap;
+    }
+}
+
+/* Model + save/send, right-aligned. The group can shrink (the model picker
+   truncates); the buttons inside it never do. */
+.wcp-ai-bar-end {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    margin-left: auto;
+    min-width: 0;
+    flex-shrink: 1;
+}
+
+/* Ask / Web search segmented toggle (homepage Chat tab) */
+.wcp-ai-mode-seg {
+    display: flex;
+    flex-shrink: 0;
+    padding: 2px;
+    border-radius: 9px;
+    background: var(--ai-fill);
+}
+
+.wcp-ai-mode-seg .wcp-ai-action-chip {
+    height: 26px;
+    padding: 0 10px;
+    border: 0;
+    border-radius: 7px;
+    background: transparent;
+    color: var(--ai-muted);
+    font: 500 12.5px/1 var(--ai-font);
+}
+
+.wcp-ai-mode-seg .wcp-ai-action-chip:hover {
+    background: transparent;
+    color: var(--ai-text);
+}
+
+.wcp-ai-mode-seg .wcp-ai-action-chip.active {
+    background: var(--ai-surface);
+    color: var(--ai-text);
+    box-shadow: 0 1px 2px oklch(0.3 0.03 60 / 0.15);
+}
+
+/* Context + model: native selects dressed as the design's ghost pickers */
+.wcp-ai-context-selector,
+.wcp-ai-model-selector {
+    padding: 0;
+    border: 0;
+    background: none;
+    min-width: 0;
+    flex: 0 1 auto;
+}
+
+.wcp-ai-context-selector label {
+    /* visually hidden; the select keeps its label for screen readers */
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+}
+
+.wcp-ai-context-dropdown,
+.wcp-ai-model-selector select {
+    flex: 0 1 auto;
+    min-width: 0;
+    appearance: none;
+    -webkit-appearance: none;
+    max-width: 200px;
+    height: 30px;
+    padding: 0 26px 0 10px;
+    border: 0;
+    border-radius: 8px;
+    background-color: transparent;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%2374716b' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 9px center;
+    background-size: 10px 6px;
+    font: 500 13px/1 var(--ai-font);
+    color: var(--ai-text-2);
+    text-overflow: ellipsis;
+    cursor: pointer;
+}
+
+.wcp-ai-context-dropdown:hover,
+.wcp-ai-model-selector select:hover {
+    background-color: var(--ai-fill);
+}
+
+.wcp-ai-context-dropdown:focus-visible,
+.wcp-ai-model-selector select:focus-visible,
+.wcp-mission-toggle:focus-visible,
+.wcp-ai-save-btn:focus-visible,
+.wcp-ai-send-btn:focus-visible {
+    outline: 2px solid var(--ai-accent-soft);
+    outline-offset: 1px;
+}
+
+.wcp-ai-context-dropdown:disabled,
+.wcp-ai-model-selector select:disabled {
+    background-image: none;
+    padding-right: 10px;
+    background-color: transparent;
+    color: var(--ai-muted);
+    cursor: default;
+}
+
+/* Mission: a ghost pill; its text opens as a popover above the composer */
+.wcp-ai-mission-indicator {
+    padding: 0;
+    border: 0;
+    background: none;
+    flex: 0 1 auto;
+    min-width: 0;
+}
+
+.wcp-mission-toggle {
+    width: auto;
+    min-width: 0;
+    max-width: 100%;
+    height: 30px;
+    padding: 0 10px;
+    gap: 6px;
+    border-radius: 8px;
+    font: 500 13px/1 var(--ai-font);
+    color: var(--ai-text-2);
+}
+
+.wcp-mission-toggle:hover {
+    background: var(--ai-fill);
+    border-radius: 8px;
+}
+
+.wcp-mission-label {
+    display: none; /* the toggle's title says "Mission"; the pill shows just its value, as in the design */
+}
+
+.wcp-mission-source {
+    color: var(--ai-text-2);
+    font-weight: 500;
+    max-width: 150px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.wcp-mission-toggle .dashicons {
+    margin-left: 0;
+    width: 14px;
+    height: 14px;
+    font-size: 14px;
+    color: var(--ai-muted);
+}
+
+.wcp-mission-content {
+    position: absolute;
+    left: 10px;
+    right: 10px;
+    bottom: calc(100% + 8px);
+    z-index: 10;
+    margin: 0;
+    max-height: 260px;
+    overflow: auto;
+    padding: 14px 16px;
+    background: var(--ai-surface);
+    border: 1px solid var(--ai-border-soft);
+    border-radius: 12px;
+    box-shadow: var(--ai-pop-shadow);
+}
+
+.wcp-mission-text {
+    font-size: 13px;
+    color: var(--ai-text-2);
+}
+
+/* Save-prompt star + send */
+.wcp-ai-input-actions {
+    flex-direction: row;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+    margin-left: 4px;
+}
+
+.wcp-ai-save-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 34px;
+    height: 34px;
+    padding: 0;
+    border: 0;
+    border-radius: 9px;
+    background: transparent;
+    color: var(--ai-muted);
+}
+
+.wcp-ai-save-btn:hover {
+    background: var(--ai-fill);
+    border: 0;
+    color: var(--ai-text);
+}
+
+.wcp-ai-send-btn {
+    width: 34px;
+    height: 34px;
+    padding: 0;
+    gap: 0;
+    justify-content: center;
+    border-radius: 9px;
+    background: var(--ai-dark);
+    color: #fff;
+    font-size: 0; /* hides the "Send" word; the arrow icon remains */
+}
+
+.wcp-ai-send-btn .dashicons {
+    width: 18px;
+    height: 18px;
+    font-size: 18px;
+}
+
+.wcp-ai-send-btn:hover:not(:disabled) {
+    background: var(--ai-dark-hover);
+}
+
+.wcp-ai-send-btn:disabled {
+    opacity: 1;
+    background: var(--ai-dark-disabled);
+    cursor: default;
+}
+
+/* An empty box greys the arrow, as in the design (clicking it still does nothing) */
+.wcp-ai-prompt:placeholder-shown ~ .wcp-ai-composer-bar .wcp-ai-send-btn:not(:disabled) {
+    background: var(--ai-dark-disabled);
+    cursor: default;
+}
+
+.wcp-ai-loading {
+    padding: 0 4px;
+    border: 0;
+    background: none;
+    font: 500 12.5px var(--ai-font);
+    color: var(--ai-muted);
+}
+
+/* ==========================================================================
+   Review panels (proposals, content proposals)
+   ========================================================================== */
+.wcp-ai-approval-panel,
+.wcp-ai-content-proposal-panel {
+    background: var(--ai-surface);
+    border-top: 1px solid var(--ai-border);
+    padding: 16px max(28px, calc((100% - var(--ai-col)) / 2));
+}
+
+.wcp-ai-approval-panel {
+    max-height: 320px;
+}
+
+.wcp-ai-approval-header h4,
+.wcp-ai-content-proposal-title {
+    margin: 0 0 4px;
+    font: 600 14px var(--ai-font);
+    color: var(--ai-text);
+}
+
+.wcp-ai-approval-header .description {
+    margin: 0 0 12px;
+    font-size: 12.5px;
+    color: var(--ai-muted);
+}
+
+.wcp-ai-proposal-card {
+    background: var(--ai-bg);
+    border: 1px solid var(--ai-border-strong);
+    border-radius: 12px;
+}
+
+.wcp-ai-proposal-card.selected {
+    background: var(--ai-fill-warm);
+    border-color: var(--ai-accent-soft);
+}
+
+.wcp-ai-proposal-card h5 {
+    font: 600 15px var(--ai-font);
+    color: var(--ai-text);
+}
+
+.wcp-ai-proposal-content {
+    color: var(--ai-text-2);
+}
+
+.wcp-ai-proposal-meta {
+    color: var(--ai-muted);
+}
+
+.wcp-ai-proposal-source {
+    color: var(--ai-accent);
+}
+
+.wcp-proposal-checkbox input[type="checkbox"],
+.wcp-struct-row input[type="checkbox"] {
+    accent-color: var(--ai-accent);
+}
+
+.wcp-memory-proposal {
+    border-left-color: var(--ai-accent-soft);
+}
+
+.wcp-memory-proposal.selected {
+    border-color: var(--ai-accent-soft);
+    background: var(--ai-fill-warm);
+}
+
+.wcp-struct-group {
+    background: var(--ai-bg);
+    border-color: var(--ai-border-strong);
+    border-radius: 12px;
+}
+
+.wcp-struct-grouplabel {
+    font-family: var(--ai-mono);
+    color: var(--ai-muted);
+}
+
+.wcp-struct-badge {
+    color: var(--ai-accent);
+    background: var(--ai-fill-warm);
+}
+
+.wcp-struct-type {
+    color: var(--ai-text-2);
+    background: var(--ai-fill);
+}
+
+.wcp-struct-content {
+    border-left-color: var(--ai-border-strong);
+    background: var(--ai-bg);
+}
+
+.wcp-content-proposal-text {
+    background: var(--ai-bg);
+    border-color: var(--ai-border-strong);
+    border-radius: 10px;
+    color: var(--ai-text-2);
+}
+
+/* Accept / dismiss buttons (dark pill + ghost, like Send) */
+.wcp-ai-accept-btn,
+.wcp-ai-content-accept-btn {
+    height: 36px;
+    padding: 0 16px;
+    border: 0;
+    border-radius: 9px;
+    background: var(--ai-dark);
+    color: #fff;
+    font: 600 13.5px var(--ai-font);
+    cursor: pointer;
+}
+
+.wcp-ai-accept-btn:hover,
+.wcp-ai-content-accept-btn:hover {
+    background: var(--ai-dark-hover);
+    color: #fff;
+}
+
+.wcp-ai-dismiss-btn,
+.wcp-ai-content-dismiss-btn {
+    height: 36px;
+    padding: 0 16px;
+    border: 1px solid var(--ai-border-strong);
+    border-radius: 9px;
+    background: var(--ai-surface);
+    color: var(--ai-text-2);
+    font: 500 13.5px var(--ai-font);
+    cursor: pointer;
+}
+
+.wcp-ai-dismiss-btn:hover,
+.wcp-ai-content-dismiss-btn:hover {
+    background: var(--ai-fill);
+}
+
+.wcp-ai-approval-actions {
+    gap: 8px;
+}
+
+.wcp-ai-content-accept-btn,
+.wcp-ai-content-dismiss-btn {
+    flex: 1;
+}
+
+/* ==========================================================================
+   Inline blocks the JS adds to the conversation
+   ========================================================================== */
+
+/* Find references: query review */
+.wcp-ai-query-confirm .wcp-ai-query-input {
+    border: 1px solid var(--ai-border-strong);
+    border-radius: 12px;
+    background: var(--ai-surface);
+    font: 400 14px/1.5 var(--ai-font);
+    color: var(--ai-text);
+    padding: 10px 12px;
+}
+
+.wcp-ai-query-confirm .wcp-ai-query-input:focus {
+    outline: none;
+    border-color: var(--ai-accent-soft);
+}
+
+.wcp-ai-query-option {
+    color: var(--ai-text-2);
+    font-size: 13px;
+}
+
+.wcp-ai-query-option select {
+    height: 28px;
+    padding: 0 8px;
+    border: 1px solid var(--ai-border-strong);
+    border-radius: 8px;
+    background: var(--ai-surface);
+    font: 500 13px var(--ai-font);
+    color: var(--ai-text-2);
+}
+
+.wcp-ai-query-actions {
+    align-self: flex-start;
+}
+
+.wcp-ai-query-actions .wcp-btn-primary {
+    height: 32px;
+    padding: 0 14px;
+    border: 0;
+    border-radius: 8px;
+    background: var(--ai-dark);
+    color: #fff;
+    font: 600 13px var(--ai-font);
+}
+
+.wcp-ai-query-actions .wcp-btn-primary:hover {
+    background: var(--ai-dark-hover);
+}
+
+/* Mission offer + intent suggestions */
+.wcp-ai-mission-offer {
+    background: var(--ai-fill-warm);
+    border-color: var(--ai-accent-soft);
+    border-radius: 12px;
+}
+
+.wcp-ai-mission-offer-editor {
+    background: var(--ai-surface);
+    border-color: var(--ai-border-strong);
+    border-radius: 8px;
+}
+
+.wcp-ai-mission-offer-text {
+    color: var(--ai-text);
+}
+
+.wcp-ai-intent-reason {
+    color: var(--ai-muted);
+}
+
+/* Save-as-item form */
+.wcp-ai-msgsave-form {
+    background: var(--ai-surface);
+    border: 1px solid var(--ai-border);
+    border-radius: 12px;
+}
+
+.wcp-ai-msgsave-modes {
+    border-color: var(--ai-border-strong);
+    border-radius: 9px;
+}
+
+.wcp-ai-msgsave-mode {
+    background: var(--ai-surface);
+    color: var(--ai-text-2);
+    border-right-color: var(--ai-border-strong);
+}
+
+.wcp-ai-msgsave-mode.active {
+    background: var(--ai-dark);
+    color: #fff;
+}
+
+.wcp-ai-msgsave-label {
+    color: var(--ai-muted);
+}
+
+.wcp-ai-msgsave-title,
+.wcp-ai-msgsave-grid select,
+.wcp-ai-msgsave-taskfields input,
+.wcp-ai-msgsave-taskfields select,
+.wcp-ai-msgsave-specfields select,
+.wcp-ai-msgsave-ctx-add,
+.wcp-ai-msgsave-tag-input {
+    border-color: var(--ai-border-strong);
+    border-radius: 8px;
+    background: var(--ai-bg);
+    color: var(--ai-text);
+}
+
+.wcp-ai-msgsave-chip {
+    background: var(--ai-fill-warm);
+    color: var(--ai-accent-hover);
+}
+
+.wcp-ai-msgsave-chip-tag {
+    background: var(--ai-fill);
+    color: var(--ai-text-2);
+}
+
+.wcp-ai-msgsave-actions button {
+    border-color: var(--ai-border-strong);
+    border-radius: 8px;
+    background: var(--ai-surface);
+    color: var(--ai-text-2);
+}
+
+.wcp-ai-msgsave-actions button.wcp-ai-msgsave-confirm {
+    background: var(--ai-dark);
+    border-color: var(--ai-dark);
+    color: #fff;
+}
+
+.wcp-ai-msgsave-done a {
+    color: var(--ai-accent);
+}
+
+/* Save-prompt modal */
+.wcp-ai-modal {
+    font-family: var(--ai-font);
+}
+
+.wcp-ai-modal-content {
+    background: var(--ai-surface);
+    border-radius: 14px;
+    box-shadow: var(--ai-pop-shadow);
+}
+
+.wcp-ai-modal-content h4 {
+    color: var(--ai-text);
+}
+
+.wcp-ai-modal-content input {
+    border: 1px solid var(--ai-border-strong);
+    border-radius: 8px;
+    background: var(--ai-bg);
+    color: var(--ai-text);
+}
+
+.wcp-ai-modal-actions .button {
+    height: 34px;
+    padding: 0 14px;
+    border: 1px solid var(--ai-border-strong);
+    border-radius: 9px;
+    background: var(--ai-surface);
+    color: var(--ai-text-2);
+    font: 500 13px var(--ai-font);
+    cursor: pointer;
+}
+
+.wcp-ai-modal-actions .button-primary {
+    background: var(--ai-dark);
+    border-color: var(--ai-dark);
+    color: #fff;
+}
+
+/* ==========================================================================
+   Scrollbars + small screens
+   ========================================================================== */
+.wcp-ai-conversation::-webkit-scrollbar-track {
+    background: transparent;
+}
+
+.wcp-ai-conversation::-webkit-scrollbar-thumb {
+    background: oklch(0.85 0.012 70);
+}
+
+.wcp-ai-conversation::-webkit-scrollbar-thumb:hover {
+    background: oklch(0.75 0.014 70);
+}
+
+@media (max-width: 768px) {
+    .wcp-ai-widget {
+        border-top: 1px solid var(--ai-border);
+    }
+
+    .wcp-ai-messages {
+        padding: 20px 16px 14px;
+    }
+
+    .wcp-ai-dock {
+        padding: 0 16px 12px;
+    }
+
+    .wcp-ai-approval-panel,
+    .wcp-ai-content-proposal-panel {
+        padding: 14px 16px;
+    }
+
+    .wcp-ai-brainstorm-section-label {
+        width: 100%;
+    }
+}
