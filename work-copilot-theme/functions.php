@@ -147,6 +147,9 @@ function wcp_theme_scripts() {
         'adminUrl' => admin_url(),
         'isLoggedIn' => is_user_logged_in(),
         'pageId' => get_queried_object_id(),
+        // Brainstorm "Link related items" writes wcp-graph edges, so it needs that plugin.
+        'graphEnabled' => class_exists('WCPG_Graph_Repository'),
+        'graphRestUrl' => rest_url('wcp-graph/v1'),
     );
 
     // The whole page list, for instant client-side filtering in the quick-jump

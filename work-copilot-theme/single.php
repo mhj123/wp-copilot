@@ -28,8 +28,15 @@ get_header();
                 $primary_page_id = (int) get_term_meta($context_terms[0]->term_id, 'wcp_ref_id', true);
             }
         }
+        // Brainstorm mode (?brainstorm=1): the page panel (related items, other
+        // places it could live) and, via the footer hook, the item-mode chat widget.
+        $_ai_on          = (bool) get_option('wcp_ai_enabled', false);
+        $_can_edit_item  = current_user_can('edit_post', get_the_ID());
+        $_brainstorm_on  = $_ai_on && $_can_edit_item && !empty($_GET['brainstorm']);
+        $_context_ids    = wp_get_post_terms(get_the_ID(), 'wcp_context', array('fields' => 'ids'));
+        $_context_ids    = is_wp_error($_context_ids) ? array() : array_map('intval', $_context_ids);
     ?>
-    <article id="post-<?php the_ID(); ?>" <?php post_class('wcp-single-item wcp-item-row'); ?> data-tags="<?php echo esc_attr(implode(',', $tags)); ?>">
+    <article id="post-<?php the_ID(); ?>" <?php post_class('wcp-single-item wcp-item-row'); ?> data-tags="<?php echo esc_attr(implode(',', $tags)); ?>" data-context-ids="<?php echo esc_attr(implode(',', $_context_ids)); ?>">
         <header class="wcp-item-header">
             <?php
             // Display breadcrumbs
@@ -102,6 +109,30 @@ get_header();
         </section>
         <?php endif; ?>
 
+        <?php if ($_brainstorm_on) : ?>
+        <?php
+        // Brainstorm panel. Both sections load on arrival, in parallel, via
+        // theme.js (wcpBrainstormInit). Everything here is a suggestion: ticking
+        // and clicking Link / Add is what writes, and each decision is logged.
+        ?>
+        <section class="wcp-item-brainstorm" data-item-id="<?php echo esc_attr(get_the_ID()); ?>">
+            <div class="wcp-brainstorm-head">
+                <span class="wcp-section-label"><?php _e('Brainstorm', 'work-copilot-theme'); ?></span>
+                <a href="<?php echo esc_url(remove_query_arg('brainstorm', get_permalink())); ?>" class="wcp-edit-link"><?php _e('[close]', 'work-copilot-theme'); ?></a>
+            </div>
+            <div class="wcp-brainstorm-grid">
+                <div class="wcp-brainstorm-card wcp-brainstorm-related">
+                    <h4><?php _e('Related items', 'work-copilot-theme'); ?></h4>
+                    <div class="wcp-brainstorm-body"><p class="wcp-brainstorm-loading"><?php _e('Looking for related items…', 'work-copilot-theme'); ?></p></div>
+                </div>
+                <div class="wcp-brainstorm-card wcp-brainstorm-contexts">
+                    <h4><?php _e('Other places it could live', 'work-copilot-theme'); ?></h4>
+                    <div class="wcp-brainstorm-body"><p class="wcp-brainstorm-loading"><?php _e('Looking for pages and headings…', 'work-copilot-theme'); ?></p></div>
+                </div>
+            </div>
+        </section>
+        <?php endif; ?>
+
         <div class="wcp-item-actions">
             <?php
             // Get edit link - pass post ID explicitly
@@ -135,6 +166,12 @@ get_header();
                 <button type="button" class="wcp-btn wcp-btn-secondary wcp-item-ai-btn" data-item-id="<?php the_ID(); ?>">
                     AI Actions
                 </button>
+            <?php endif; ?>
+
+            <?php if ($_ai_on && $can_edit && !$_brainstorm_on) : ?>
+                <a href="<?php echo esc_url(add_query_arg('brainstorm', '1', get_permalink())); ?>" class="wcp-btn wcp-btn-secondary wcp-item-brainstorm-btn">
+                    Brainstorm
+                </a>
             <?php endif; ?>
         </div>
 
