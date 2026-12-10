@@ -17,6 +17,12 @@ class WCP_REST_API {
      */
     const SUGGEST_CONTEXTS_SHORTLIST = 30;
 
+    /** Brainstorm: related items returned, and the similarity above which the AI is asked to judge duplicate/overlap. */
+    const BRAINSTORM_RELATED_LIMIT = 10;
+    const BRAINSTORM_OVERLAP_MIN_SIMILARITY = 0.80;
+    /** wcp-graph predicate label used when the user links two related items. */
+    const BRAINSTORM_RELATED_LABEL = 'related to';
+
     private static $instance = null;
 
     public static function instance() {
@@ -306,6 +312,20 @@ class WCP_REST_API {
         register_rest_route($namespace, '/items/(?P<item_id>\d+)/ai', array(
             'methods'             => 'POST',
             'callback'            => array($this, 'item_ai_action'),
+            'permission_callback' => array($this, 'check_permission'),
+        ));
+
+        // Brainstorm mode: related / duplicate items for an item (similarity + AI label)
+        register_rest_route($namespace, '/items/(?P<item_id>\d+)/brainstorm/related', array(
+            'methods'             => 'GET',
+            'callback'            => array($this, 'brainstorm_related'),
+            'permission_callback' => array($this, 'check_permission'),
+        ));
+
+        // Record accept/dismiss decisions for an AI suggestion applied through other endpoints
+        register_rest_route($namespace, '/ai/decisions', array(
+            'methods'             => 'POST',
+            'callback'            => array($this, 'log_ai_decisions'),
             'permission_callback' => array($this, 'check_permission'),
         ));
 
@@ -1024,12 +1044,14 @@ class WCP_REST_API {
         $context_mode = $request->get_param('context_mode') ?? 'page';
         $heading_id = (int) $request->get_param('heading_id');
         $selected_pages = $request->get_param('selected_pages') ?? array();
+        // Item scope (Brainstorm mode): the item chat context and brainstorm_item both act on one item.
+        $brainstorm_item_id = (int) $request->get_param('item_id');
         $model_override  = $request->get_param('model') ?: null;
         $thinking_budget = max( 0, (int) ( $request->get_param('thinking_budget') ?? 0 ) );
 
-        // Validate required params. find_related_items is driven by the
-        // heading + scope; a prompt is optional extra guidance.
-        if (!$action_type || (!$prompt && $action_type !== 'find_related_items')) {
+        // Validate required params. find_related_items and brainstorm_item are
+        // driven by the heading/item they target; a prompt is optional steering.
+        if (!$action_type || (!$prompt && !in_array($action_type, array('find_related_items', 'brainstorm_item'), true))) {
             return rest_ensure_response(array(
                 'success' => false,
                 'message' => 'Missing required parameters (action_type, prompt)',
@@ -1078,7 +1100,30 @@ class WCP_REST_API {
         switch ($action_type) {
             case 'chat':
             case 'chat_qa':
-                $result = $ai_actions->chat_qa($prompt, $page_id, $context_mode, $selected_pages, $conversation_id);
+                if ($brainstorm_item_id) {
+                    $auth = WCP_REST_Auth::require_object($brainstorm_item_id, 'edit_post');
+                    if (is_wp_error($auth)) {
+                        return $auth;
+                    }
+                }
+                $result = $ai_actions->chat_qa($prompt, $page_id, $context_mode, $selected_pages, $conversation_id, $brainstorm_item_id);
+                break;
+
+            case 'brainstorm_item':
+                if (!$brainstorm_item_id) {
+                    return rest_ensure_response(array('success' => false, 'message' => 'item_id is required'));
+                }
+                $auth = WCP_REST_Auth::require_object($brainstorm_item_id, 'edit_post');
+                if (is_wp_error($auth)) {
+                    return $auth;
+                }
+                $result = $ai_actions->brainstorm_item(
+                    $brainstorm_item_id,
+                    sanitize_key((string) $request->get_param('brainstorm_mode')),
+                    // The chat box doubles as an optional steer; the "(none)" placeholder means no steer.
+                    $prompt === '(none)' ? '' : (string) $prompt,
+                    $conversation_id
+                );
                 break;
 
             case 'research_list_references':
@@ -1474,7 +1519,8 @@ class WCP_REST_API {
         if ($log_action_id) {
             foreach ($all_proposal_ids as $pid) {
                 $p = get_transient('wcp_proposal_' . $pid);
-                $decision_item_ids[$pid] = $p ? (int) ($p['item_id'] ?? 0) : 0;
+                // Existing-item proposals log the item ID; new-item proposals (no ID yet) log their title.
+                $decision_item_ids[$pid] = $p ? ((int) ($p['item_id'] ?? 0) ?: (string) ($p['item']['title'] ?? '')) : 0;
             }
         }
 
@@ -1561,7 +1607,7 @@ class WCP_REST_API {
             // payload, so a partly-failed batch reported plain success. Surface
             // them: the count goes in the message, the detail in the response.
             if (!empty($errors)) {
-                $message .= ', ' . count($errors) . ' failed';
+                $message .= ', ' . count($errors) . ' failed (' . $errors[0]['error'] . ')';
             }
 
             $response = array(
@@ -2743,6 +2789,174 @@ class WCP_REST_API {
         return array( 'lines' => $lines, 'term_ids' => $usable_ids, 'shortlisted' => false );
     }
 
+    /**
+     * Brainstorm mode: items related to this one, with duplicate/overlap flags.
+     *
+     * Embeddings shortlist the candidates (no model call needed to find them);
+     * one model call then labels the closest few duplicate / overlap / related
+     * with a one-line note. AI guardrails: this only SUGGESTS — nothing is
+     * linked or changed here; the model only sees the bounded candidate list
+     * and any id it returns that wasn't offered is discarded.
+     */
+    public function brainstorm_related( $request ) {
+        $item_id = (int) $request->get_param('item_id');
+        $item    = get_post( $item_id );
+        if ( ! $item || $item->post_type !== 'post' ) {
+            return new WP_Error( 'not_found', 'Item not found', array( 'status' => 404 ) );
+        }
+        $auth = WCP_REST_Auth::require_object( $item_id, 'edit_post' );
+        if ( is_wp_error( $auth ) ) {
+            return $auth;
+        }
+
+        if ( ! get_option( 'wcp_embeddings_enabled', false ) || ! WCP_Embeddings_Client::instance()->is_configured() ) {
+            return rest_ensure_response( array(
+                'success'    => true,
+                'related'    => array(),
+                'embeddings' => false,
+                'message'    => 'Related items need embeddings. Turn them on in WP Copilot → Settings.',
+            ) );
+        }
+
+        // Never suggest the item itself, its parent or children (already
+        // structurally connected), or anything already linked "related to".
+        $exclude = array( $item_id );
+        if ( $item->post_parent ) {
+            $exclude[] = (int) $item->post_parent;
+        }
+        $children = get_posts( array( 'post_type' => 'post', 'post_parent' => $item_id, 'posts_per_page' => -1, 'fields' => 'ids', 'post_status' => 'any' ) );
+        $exclude  = array_merge( $exclude, array_map( 'intval', $children ) );
+        if ( class_exists( 'WCPG_Graph_Repository' ) ) {
+            $edges = WCPG_Graph_Repository::instance()->edges_for_post( $item_id );
+            foreach ( array( 'outbound', 'inbound' ) as $dir ) {
+                foreach ( (array) ( $edges[ $dir ] ?? array() ) as $edge ) {
+                    if ( ( $edge['predicate_slug'] ?? '' ) !== sanitize_title( self::BRAINSTORM_RELATED_LABEL ) ) {
+                        continue;
+                    }
+                    $other = (int) ( $dir === 'outbound' ? ( $edge['object_id'] ?? 0 ) : ( $edge['subject_id'] ?? 0 ) );
+                    if ( $other ) {
+                        $exclude[] = $other;
+                    }
+                }
+            }
+        }
+        $exclude = array_values( array_unique( $exclude ) );
+
+        $query = mb_substr( trim( $item->post_title . "\n" . wp_strip_all_tags( $item->post_content ) ), 0, 4000 );
+        $hits  = WCP_Embeddings_Client::instance()->find_similar_posts( $query, self::BRAINSTORM_RELATED_LIMIT + 6, 'post', $exclude );
+        if ( is_wp_error( $hits ) ) {
+            return rest_ensure_response( array( 'success' => false, 'message' => $hits->get_error_message() ) );
+        }
+
+        $related = array();
+        foreach ( $hits as $hit ) {
+            $pid  = (int) ( $hit['post_id'] ?? 0 );
+            $post = $pid ? get_post( $pid ) : null;
+            if ( ! $post || $post->post_type !== 'post' || ! in_array( $post->post_status, array( 'publish', 'private' ), true ) || ! current_user_can( 'read_post', $pid ) ) {
+                continue;
+            }
+            $contexts = array();
+            $terms    = wp_get_post_terms( $pid, 'wcp_context' );
+            if ( ! is_wp_error( $terms ) ) {
+                foreach ( array_slice( $terms, 0, 3 ) as $t ) {
+                    $path       = get_term_meta( $t->term_id, 'wcp_cached_path', true );
+                    $contexts[] = html_entity_decode( $path ? $path : $t->name, ENT_QUOTES, 'UTF-8' );
+                }
+            }
+            $excerpt = trim( wp_strip_all_tags( $post->post_content ) );
+            $related[ $pid ] = array(
+                'id'         => $pid,
+                'title'      => $post->post_title,
+                'excerpt'    => mb_strlen( $excerpt ) > 200 ? mb_substr( $excerpt, 0, 200 ) . '…' : $excerpt,
+                'similarity' => round( (float) ( $hit['similarity'] ?? 0 ), 3 ),
+                'contexts'   => $contexts,
+                'permalink'  => get_permalink( $pid ),
+                'label'      => null,
+                'note'       => '',
+            );
+            if ( count( $related ) >= self::BRAINSTORM_RELATED_LIMIT ) {
+                break;
+            }
+        }
+
+        // Duplicate/overlap judgement for the closest few. Skipped (similarity
+        // alone is shown) when AI is off or the call fails.
+        $model   = 'embeddings';
+        $prompt  = '';
+        $to_judge = array_slice( array_filter( $related, function ( $r ) {
+            return $r['similarity'] >= self::BRAINSTORM_OVERLAP_MIN_SIMILARITY;
+        } ), 0, 5, true );
+        if ( ! empty( $to_judge ) && get_option( 'wcp_ai_enabled', false ) && WCP_AI_Client::instance()->is_configured() ) {
+            $listing = '';
+            foreach ( $to_judge as $r ) {
+                $cand = get_post( $r['id'] );
+                $body = mb_substr( wp_strip_all_tags( $cand->post_content ), 0, 400 );
+                $listing .= "ID {$r['id']}: \"{$r['title']}\" — " . ( $body !== '' ? $body : '(no description)' ) . "\n";
+            }
+            $sys = "You compare one note against candidate notes from the same knowledge base. For each candidate decide a "
+                 . "label: \"duplicate\" (essentially the same idea or task), \"overlap\" (covers part of the same ground, "
+                 . "so the two could be merged or cross-referenced), or \"related\" (different, but meaningfully connected). "
+                 . "Add one short sentence saying what overlaps or how they connect. Use only the candidate IDs given. "
+                 . "Return ONLY a JSON array: [{\"id\": 123, \"label\": \"duplicate|overlap|related\", \"note\": \"...\"}].";
+            $usr = "Note: \"{$item->post_title}\" — " . mb_substr( wp_strip_all_tags( $item->post_content ), 0, 1500 )
+                 . "\n\nCandidates:\n" . $listing;
+            $prompt = $sys . "\n\n" . $usr;
+            $resp = WCP_AI_Client::instance()->request_with_conversation( $sys, $usr, array(), 1024, 60 );
+            if ( ! is_wp_error( $resp ) ) {
+                $model  = $resp['model'];
+                $parsed = WCP_AI_Actions::instance()->parse_json_response( $resp['content'] );
+                foreach ( ( ! is_wp_error( $parsed ) && is_array( $parsed ) ) ? $parsed : array() as $j ) {
+                    $jid = (int) ( $j['id'] ?? 0 );
+                    // Guardrail: only ids that were offered, and only known labels.
+                    if ( ! isset( $to_judge[ $jid ] ) || ! in_array( $j['label'] ?? '', array( 'duplicate', 'overlap', 'related' ), true ) ) {
+                        continue;
+                    }
+                    $related[ $jid ]['label'] = $j['label'];
+                    $related[ $jid ]['note']  = sanitize_text_field( (string) ( $j['note'] ?? '' ) );
+                }
+            }
+        }
+
+        $related = array_values( $related );
+        $log_action_id = WCP_AI_Logger::instance()->log_action( 'brainstorm_related', array(
+            'model'           => $model,
+            'prompt'          => $prompt !== '' ? $prompt : $query,
+            'input_context'   => array( 'item_id' => $item_id, 'excluded' => count( $exclude ), 'offered_ids' => wp_list_pluck( $related, 'id' ) ),
+            'output'          => array_map( function ( $r ) {
+                return array( 'id' => $r['id'], 'similarity' => $r['similarity'], 'label' => $r['label'], 'note' => $r['note'] );
+            }, $related ),
+            'context_post_id' => $item_id,
+        ) );
+
+        return rest_ensure_response( array(
+            'success'       => true,
+            'embeddings'    => true,
+            'related'       => $related,
+            'log_action_id' => $log_action_id,
+            'message'       => empty( $related ) ? 'No related items found.' : '',
+        ) );
+    }
+
+    /**
+     * Record accept/dismiss decisions for an AI suggestion whose "apply" went
+     * through another endpoint (linking, assigning contexts). Restricted to the
+     * caller's own log rows of the Brainstorm suggestion types.
+     */
+    public function log_ai_decisions( $request ) {
+        $log_id = sanitize_text_field( (string) $request->get_param( 'log_action_id' ) );
+        $row    = $log_id !== '' ? WCP_AI_Logger::instance()->get_action( $log_id ) : null;
+        if ( ! $row
+             || (int) $row['user_id'] !== get_current_user_id()
+             || ! in_array( $row['action_type'], array( 'brainstorm_related', 'suggest_contexts' ), true ) ) {
+            return new WP_Error( 'forbidden', 'Permission denied', array( 'status' => 403 ) );
+        }
+        $ids = function ( $key ) use ( $request ) {
+            return array_values( array_unique( array_slice( array_map( 'intval', (array) $request->get_param( $key ) ), 0, 50 ) ) );
+        };
+        WCP_AI_Logger::instance()->log_decisions( $log_id, $ids( 'accepted' ), $ids( 'dismissed' ) );
+        return rest_ensure_response( array( 'success' => true ) );
+    }
+
     public function item_ai_action( $request ) {
         $item_id = (int) $request->get_param('item_id');
         $action  = sanitize_key( $request->get_param('action') );
@@ -2985,14 +3199,19 @@ class WCP_REST_API {
                 $ids = array_values( array_intersect( $ids, $candidates['term_ids'] ) );
 
                 $names = array();
+                $paths = array();
                 foreach ( $ids as $tid ) {
                     $term = get_term( $tid, 'wcp_context' );
                     if ( $term && ! is_wp_error( $term ) ) {
                         $names[] = html_entity_decode( $term->name, ENT_QUOTES, 'UTF-8' );
+                        // Full "Page > Heading" path, for UIs that list each suggestion
+                        // individually (Brainstorm panel) where a bare name is ambiguous.
+                        $path    = get_term_meta( $tid, 'wcp_cached_path', true );
+                        $paths[] = html_entity_decode( $path ? $path : $term->name, ENT_QUOTES, 'UTF-8' );
                     }
                 }
 
-                WCP_AI_Logger::instance()->log_action( 'suggest_contexts', array(
+                $log_action_id = WCP_AI_Logger::instance()->log_action( 'suggest_contexts', array(
                     'model'           => $resp['model'],
                     'prompt'          => $assoc_text,
                     'input_context'   => array(
@@ -3006,10 +3225,12 @@ class WCP_REST_API {
                 ));
 
                 return rest_ensure_response(array(
-                    'success'      => true,
-                    'action'       => 'suggest_contexts',
-                    'context_ids'  => $ids,
-                    'context_names'=> $names,
+                    'success'       => true,
+                    'action'        => 'suggest_contexts',
+                    'context_ids'   => $ids,
+                    'context_names' => $names,
+                    'context_paths' => $paths,
+                    'log_action_id' => $log_action_id,
                 ));
 
             case 'to_goal':

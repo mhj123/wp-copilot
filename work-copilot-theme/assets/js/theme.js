@@ -3855,6 +3855,180 @@ jQuery(document).ready(function($) {
         });
     });
 
+    // ==========================================================================
+    // Brainstorm mode (single item, ?brainstorm=1)
+    // ==========================================================================
+    // Two independent requests fire on arrival, in parallel:
+    //   1. GET  /items/{id}/brainstorm/related  — related items, with duplicate/overlap labels
+    //   2. POST /items/{id}/ai (suggest_contexts) — other pages/headings it could live under
+    // Both only SUGGEST. Every row starts unticked and nothing is written until
+    // the user clicks Link / Add; each decision is then logged via /ai/decisions.
+    var WCP_BRAINSTORM_PREDICATE = 'related to'; // must match WCP_REST_API::BRAINSTORM_RELATED_LABEL
+
+    function wcpBrainstormAjax(opts) {
+        return $.ajax($.extend({
+            beforeSend: function(xhr) { xhr.setRequestHeader('X-WP-Nonce', wcpThemeData.nonce); }
+        }, opts));
+    }
+
+    function wcpBrainstormLogDecisions(logId, accepted, dismissed) {
+        if (!logId) { return; }
+        wcpBrainstormAjax({
+            url: wcpThemeData.restUrl + '/ai/decisions',
+            method: 'POST',
+            data: { log_action_id: logId, accepted: accepted, dismissed: dismissed }
+        });
+    }
+
+    function wcpBrainstormError($body, message, retry) {
+        $body.empty().append($('<p class="wcp-brainstorm-error">').text(message || 'Something went wrong.'));
+        if (retry) {
+            $body.append($('<a href="#" class="wcp-edit-link">').text('retry').on('click', function(e) { e.preventDefault(); retry(); }));
+        }
+    }
+
+    function wcpBrainstormLoadRelated($panel, itemId) {
+        var $body = $panel.find('.wcp-brainstorm-related .wcp-brainstorm-body');
+        $body.html('<p class="wcp-brainstorm-loading">Looking for related items…</p>');
+        wcpBrainstormAjax({ url: wcpThemeData.restUrl + '/items/' + itemId + '/brainstorm/related', method: 'GET' })
+            .done(function(r) {
+                if (!r || !r.success) { wcpBrainstormError($body, (r && r.message) || 'Could not load related items.', function() { wcpBrainstormLoadRelated($panel, itemId); }); return; }
+                if (!r.related || !r.related.length) {
+                    $body.empty().append($('<p class="wcp-brainstorm-empty">').text(r.message || 'No related items found.'));
+                    return;
+                }
+                wcpBrainstormRenderRelated($body, itemId, r);
+            })
+            .fail(function(xhr) { wcpBrainstormError($body, 'Connection error' + (xhr && xhr.statusText ? ': ' + xhr.statusText : ''), function() { wcpBrainstormLoadRelated($panel, itemId); }); });
+    }
+
+    function wcpBrainstormRenderRelated($body, itemId, r) {
+        var canLink = !!wcpThemeData.graphEnabled;
+        var $list = $('<ul class="wcp-brainstorm-list">');
+        r.related.forEach(function(it) {
+            var $cb = $('<input type="checkbox" class="wcp-brainstorm-related-cb">').attr('data-id', it.id).prop('disabled', !canLink);
+            var $title = $('<a class="wcp-brainstorm-title" target="_blank" rel="noopener">').attr('href', it.permalink || '#').text(it.title || '(untitled)');
+            var $head = $('<span class="wcp-brainstorm-rowhead">').append($title);
+            if (it.label) {
+                $head.append($('<span class="wcp-brainstorm-badge">').addClass('wcp-brainstorm-badge-' + it.label).text(it.label));
+            }
+            $head.append($('<span class="wcp-brainstorm-sim">').text(Math.round((it.similarity || 0) * 100) + '% similar'));
+            var $text = $('<span class="wcp-brainstorm-rowbody">').append($head);
+            if (it.note) { $text.append($('<span class="wcp-brainstorm-note">').text(it.note)); }
+            if (it.excerpt) { $text.append($('<span class="wcp-brainstorm-excerpt">').text(it.excerpt)); }
+            if (it.contexts && it.contexts.length) { $text.append($('<span class="wcp-brainstorm-where">').text('in: ' + it.contexts.join('; '))); }
+            $list.append($('<li class="wcp-brainstorm-row">').append($('<label>').append($cb).append($text)));
+        });
+
+        var $actions = $('<div class="wcp-brainstorm-actions">');
+        var $link = $('<button type="button" class="wcp-btn wcp-btn-primary wcp-btn-sm wcp-brainstorm-link-btn" disabled>').text('Link selected');
+        $actions.append($link);
+        if (!canLink) {
+            $actions.append($('<span class="wcp-brainstorm-note">').text('Linking needs the Work Copilot Graph plugin (wcp-graph) to be active.'));
+        }
+
+        $body.empty().append($list).append($actions);
+
+        $body.on('change', '.wcp-brainstorm-related-cb', function() {
+            var n = $body.find('.wcp-brainstorm-related-cb:checked').length;
+            $link.prop('disabled', !n || !canLink).text(n ? 'Link ' + n + ' selected' : 'Link selected');
+        });
+
+        $link.on('click', function() {
+            var picked = $body.find('.wcp-brainstorm-related-cb:checked').map(function() { return parseInt($(this).attr('data-id'), 10); }).get();
+            if (!picked.length) { return; }
+            var offered = r.related.map(function(it) { return it.id; });
+            $link.prop('disabled', true).text('Linking…');
+            var done = [], failed = 0;
+            var requests = picked.map(function(id) {
+                return wcpBrainstormAjax({
+                    url: wcpThemeData.graphRestUrl + '/edges',
+                    method: 'POST',
+                    data: { subject_id: itemId, predicate: WCP_BRAINSTORM_PREDICATE, object_id: id }
+                }).done(function() { done.push(id); })
+                  .fail(function(xhr) { if (xhr && xhr.status === 409) { done.push(id); } else { failed++; } }); // 409 = already linked
+            });
+            // Wait for every request, whether it succeeded or not.
+            $.when.apply($, requests.map(function(req) { var d = $.Deferred(); req.always(function() { d.resolve(); }); return d.promise(); })).then(function() {
+                wcpBrainstormLogDecisions(r.log_action_id, done, offered.filter(function(id) { return done.indexOf(id) === -1; }));
+                done.forEach(function(id) {
+                    $body.find('.wcp-brainstorm-related-cb[data-id="' + id + '"]').closest('.wcp-brainstorm-row').addClass('wcp-brainstorm-row-done')
+                        .find('.wcp-brainstorm-related-cb').prop('checked', false).prop('disabled', true);
+                    $body.find('.wcp-brainstorm-related-cb[data-id="' + id + '"]').closest('label').append($('<span class="wcp-brainstorm-linked">').text('linked ✓'));
+                });
+                $link.text(failed ? 'Link selected (' + failed + ' failed)' : 'Link selected').prop('disabled', true);
+            });
+        });
+    }
+
+    function wcpBrainstormLoadContexts($panel, itemId, pageId) {
+        var $body = $panel.find('.wcp-brainstorm-contexts .wcp-brainstorm-body');
+        $body.html('<p class="wcp-brainstorm-loading">Looking for pages and headings…</p>');
+        wcpBrainstormAjax({
+            url: wcpThemeData.restUrl + '/items/' + itemId + '/ai',
+            method: 'POST',
+            contentType: 'application/json',
+            data: JSON.stringify({ action: 'suggest_contexts', page_id: pageId })
+        }).done(function(r) {
+            if (!r || !r.success) { wcpBrainstormError($body, (r && r.message) || 'Could not load suggestions.', function() { wcpBrainstormLoadContexts($panel, itemId, pageId); }); return; }
+            var ids = r.context_ids || [];
+            if (!ids.length) {
+                $body.empty().append($('<p class="wcp-brainstorm-empty">').text(r.message || 'No other pages or headings look like a clear match.'));
+                return;
+            }
+            var paths = r.context_paths || r.context_names || [];
+            var $list = $('<ul class="wcp-brainstorm-list">');
+            ids.forEach(function(id, i) {
+                var $cb = $('<input type="checkbox" class="wcp-brainstorm-ctx-cb">').attr('data-id', id);
+                $list.append($('<li class="wcp-brainstorm-row">').append($('<label>').append($cb).append($('<span class="wcp-brainstorm-rowbody">').text(paths[i] || ('Context ' + id)))));
+            });
+            var $add = $('<button type="button" class="wcp-btn wcp-btn-primary wcp-btn-sm" disabled>').text('Add to selected');
+            $body.empty().append($list).append($('<div class="wcp-brainstorm-actions">').append($add));
+
+            $body.on('change', '.wcp-brainstorm-ctx-cb', function() {
+                var n = $body.find('.wcp-brainstorm-ctx-cb:checked').length;
+                $add.prop('disabled', !n).text(n ? 'Add to ' + n + ' selected' : 'Add to selected');
+            });
+
+            $add.on('click', function() {
+                var $article = $('#post-' + itemId);
+                var picked = $body.find('.wcp-brainstorm-ctx-cb:checked').map(function() { return parseInt($(this).attr('data-id'), 10); }).get();
+                if (!picked.length) { return; }
+                // /items/{id}/update REPLACES the whole context set, so merge with
+                // what the item already has (see .wcp-item-ai-accept-contexts).
+                var existing = ($article.attr('data-context-ids') || '').split(',').map(Number).filter(Boolean);
+                var merged = existing.slice();
+                picked.forEach(function(id) { if (merged.indexOf(id) === -1) { merged.push(id); } });
+                $add.prop('disabled', true).text('Adding…');
+                updateItem(itemId, { contexts: merged }).done(function() {
+                    $article.attr('data-context-ids', merged.join(',')).data('context-ids', merged.join(','));
+                    wcpBrainstormLogDecisions(r.log_action_id, picked, ids.filter(function(id) { return picked.indexOf(id) === -1; }));
+                    var $belongs = $('.wcp-belongs-list');
+                    picked.forEach(function(id) {
+                        var label = paths[ids.indexOf(id)] || '';
+                        if ($belongs.length && label) { $belongs.append($('<li class="wcp-belongs-path">').text(label)); }
+                        $body.find('.wcp-brainstorm-ctx-cb[data-id="' + id + '"]').prop('checked', false).prop('disabled', true)
+                            .closest('label').append($('<span class="wcp-brainstorm-linked">').text('added ✓'));
+                    });
+                    $add.text('Added');
+                }).fail(function() {
+                    $add.prop('disabled', false).text('Add to selected');
+                    alert('Could not update the item’s pages.');
+                });
+            });
+        }).fail(function(xhr) { wcpBrainstormError($body, 'Connection error' + (xhr && xhr.statusText ? ': ' + xhr.statusText : ''), function() { wcpBrainstormLoadContexts($panel, itemId, pageId); }); });
+    }
+
+    (function wcpBrainstormInit() {
+        var $panel = $('.wcp-item-brainstorm');
+        if (!$panel.length) { return; }
+        var itemId = parseInt($panel.data('item-id'), 10);
+        var pageId = parseInt($('.wcp-item-ai-panel').first().data('page-id'), 10) || 0;
+        // Fired together, not chained: each section loads and fails on its own.
+        wcpBrainstormLoadRelated($panel, itemId);
+        wcpBrainstormLoadContexts($panel, itemId, pageId);
+    })();
+
     // Drag-to-reorder headings
     var $headingsSortable = document.getElementById('wcp-headings-sortable');
     if ($headingsSortable) {

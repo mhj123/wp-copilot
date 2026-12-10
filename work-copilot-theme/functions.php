@@ -147,6 +147,9 @@ function wcp_theme_scripts() {
         'adminUrl' => admin_url(),
         'isLoggedIn' => is_user_logged_in(),
         'pageId' => get_queried_object_id(),
+        // Brainstorm "Link related items" writes wcp-graph edges, so it needs that plugin.
+        'graphEnabled' => class_exists('WCPG_Graph_Repository'),
+        'graphRestUrl' => rest_url('wcp-graph/v1'),
     );
 
     // The whole page list, for instant client-side filtering in the quick-jump
@@ -503,7 +506,43 @@ function wcp_theme_ai_widget_footer() {
         return;
     }
 
+    // Brainstorm mode (single item with ?brainstorm=1): the same widget in "item
+    // mode" — Brainstorm chips and a per-item conversation instead of page chips.
+    if (is_singular('post')) {
+        $item_id = get_queried_object_id();
+        if (!empty($_GET['brainstorm']) && $item_id && current_user_can('edit_post', $item_id)) {
+            get_template_part('template-parts/ai-widget', null, array('item_id' => $item_id));
+        }
+        return; // never the page-mode widget on an item
+    }
+
     get_template_part('template-parts/ai-widget');
+}
+
+/**
+ * The page an item primarily belongs to (its first page context, or the page a
+ * heading context hangs off) — used as the widget's page context for mission
+ * lookups in Brainstorm mode. 0 when it has none.
+ */
+function wcp_theme_item_primary_page_id($item_id) {
+    $terms = wp_get_post_terms((int) $item_id, 'wcp_context');
+    if (is_wp_error($terms)) {
+        return 0;
+    }
+    foreach ($terms as $t) {
+        $type = get_term_meta($t->term_id, 'wcp_ref_type', true);
+        $ref  = (int) get_term_meta($t->term_id, 'wcp_ref_id', true);
+        if ($type === 'page' && $ref) {
+            return $ref;
+        }
+        if ($type === 'wcp_heading' && $ref && get_post_meta($ref, '_wcp_parent_type', true) === 'page') {
+            $parent = (int) get_post_meta($ref, '_wcp_parent_id', true);
+            if ($parent) {
+                return $parent;
+            }
+        }
+    }
+    return 0;
 }
 add_action('wp_footer', 'wcp_theme_ai_widget_footer');
 

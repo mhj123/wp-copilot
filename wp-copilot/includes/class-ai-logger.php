@@ -159,10 +159,12 @@ class WCP_AI_Logger {
 
         if ($result) {
             // Decode JSON fields
-            $result['input_context'] = json_decode($result['input_context'], true);
-            $result['output_snapshot'] = json_decode($result['output_snapshot'], true);
-            $result['accepted_items'] = json_decode($result['accepted_items'], true);
-            $result['dismissed_items'] = json_decode($result['dismissed_items'], true);
+            // (string) cast: these columns are NULL until written, and json_decode(null)
+            // is deprecated on PHP 8.1+.
+            $result['input_context'] = json_decode((string) $result['input_context'], true);
+            $result['output_snapshot'] = json_decode((string) $result['output_snapshot'], true);
+            $result['accepted_items'] = json_decode((string) $result['accepted_items'], true);
+            $result['dismissed_items'] = json_decode((string) $result['dismissed_items'], true);
         }
 
         return $result;

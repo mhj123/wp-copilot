@@ -132,7 +132,7 @@ class WCP_AI_Actions {
      * @param string $conversation_id Conversation ID
      * @return array|WP_Error Response with message
      */
-    public function chat_qa($prompt, $page_id, $context_mode = 'page', $selected_pages = array(), $conversation_id = null) {
+    public function chat_qa($prompt, $page_id, $context_mode = 'page', $selected_pages = array(), $conversation_id = null, $item_id = 0) {
         // Large-context, free-form Q&A can legitimately take longer than the
         // 30s default (esp. with the full item_limit=200 page context and
         // conversation history) — match the timeout used by other
@@ -152,6 +152,7 @@ class WCP_AI_Actions {
             'query' => $prompt,
             'include_items' => true,
             'item_limit' => 200,
+            'item_id' => (int) $item_id, // used by the 'item' context mode (Brainstorm chat)
             'limits' => array(
                 'max_chars_per_item' => 50000,
                 'max_chars_page_summary' => 8000
@@ -3090,6 +3091,439 @@ class WCP_AI_Actions {
         );
     }
 
+    /** Brainstorm mode (item-level): modes, per-run caps. */
+    const BRAINSTORM_MODES = array('riff', 'expand', 'research', 'questions', 'challenge', 'mission_fit');
+    const BRAINSTORM_MAX_PROPOSALS = 8;
+
+    /**
+     * The page an item primarily belongs to: its first page context, or the
+     * page a heading context hangs off. 0 if it has none.
+     */
+    private function item_primary_page_id($item_id) {
+        $terms = wp_get_post_terms((int) $item_id, 'wcp_context');
+        if (is_wp_error($terms)) {
+            return 0;
+        }
+        foreach ($terms as $t) {
+            $type = get_term_meta($t->term_id, 'wcp_ref_type', true);
+            $ref  = (int) get_term_meta($t->term_id, 'wcp_ref_id', true);
+            if ($type === 'page' && $ref) {
+                return $ref;
+            }
+            if ($type === 'wcp_heading' && $ref && get_post_meta($ref, '_wcp_parent_type', true) === 'page') {
+                $parent = (int) get_post_meta($ref, '_wcp_parent_id', true);
+                if ($parent) {
+                    return $parent;
+                }
+            }
+        }
+        return 0;
+    }
+
+    /**
+     * Bounded context pack shared by every Brainstorm mode. This is the ONLY
+     * context the model receives: the item (content capped), where it lives,
+     * up to 20 child titles, the mission/goal text, and up to 5 related items
+     * (titles + short snippets) when embeddings are on.
+     */
+    private function build_item_brainstorm_pack($item) {
+        $content = trim(wp_strip_all_tags($item->post_content));
+        if (mb_strlen($content) > 4000) {
+            $content = mb_substr($content, 0, 4000) . '…';
+        }
+
+        $locations = array();
+        $terms = wp_get_post_terms($item->ID, 'wcp_context');
+        if (!is_wp_error($terms)) {
+            foreach (array_slice($terms, 0, 5) as $t) {
+                $path = get_term_meta($t->term_id, 'wcp_cached_path', true);
+                $locations[] = html_entity_decode($path ? $path : $t->name, ENT_QUOTES, 'UTF-8');
+            }
+        }
+
+        $children = get_posts(array('post_type' => 'post', 'post_parent' => $item->ID, 'posts_per_page' => 20, 'post_status' => 'publish', 'orderby' => array('menu_order' => 'ASC', 'date' => 'ASC')));
+        $child_titles = wp_list_pluck($children, 'post_title');
+
+        $page_id = $this->item_primary_page_id($item->ID);
+        $mission = WCP_Mission_Loader::instance()->get_mission_context($page_id);
+
+        $related = array();
+        if (get_option('wcp_embeddings_enabled', false) && WCP_Embeddings_Client::instance()->is_configured()) {
+            $hits = WCP_Embeddings_Client::instance()->find_similar_posts(mb_substr($item->post_title . "\n" . $content, 0, 2000), 5, 'post', array_merge(array($item->ID), wp_list_pluck($children, 'ID')));
+            if (!is_wp_error($hits)) {
+                foreach ($hits as $hit) {
+                    $rp = get_post((int) ($hit['post_id'] ?? 0));
+                    if ($rp && $rp->post_type === 'post' && $rp->post_status === 'publish') {
+                        $snippet = trim(wp_strip_all_tags($rp->post_content));
+                        $related[] = array('title' => $rp->post_title, 'snippet' => mb_strlen($snippet) > 300 ? mb_substr($snippet, 0, 300) . '…' : $snippet);
+                    }
+                }
+            }
+        }
+
+        return array(
+            'item_id'       => $item->ID,
+            'page_id'       => $page_id,
+            'title'         => $item->post_title,
+            'content'       => $content,
+            'locations'     => $locations,
+            'child_titles'  => $child_titles,
+            'mission'       => trim(($mission['global'] ?? '') . "\n" . ($mission['page'] ?? '')),
+            'related'       => $related,
+        );
+    }
+
+    private function format_item_brainstorm_pack($pack) {
+        $out  = "Item title: {$pack['title']}\n";
+        $out .= "Item description:\n" . ($pack['content'] !== '' ? $pack['content'] : '(none yet)') . "\n\n";
+        $out .= "Lives under: " . (!empty($pack['locations']) ? implode('; ', $pack['locations']) : '(not filed)') . "\n";
+        $out .= "Existing subitems: " . (!empty($pack['child_titles']) ? implode('; ', $pack['child_titles']) : '(none)') . "\n";
+        $out .= "Mission/goal context:\n" . ($pack['mission'] !== '' ? $pack['mission'] : '(none set)') . "\n";
+        if (!empty($pack['related'])) {
+            $out .= "\nRelated items elsewhere in the knowledge base (for awareness; don't duplicate them):\n";
+            foreach ($pack['related'] as $r) {
+                $out .= "- \"{$r['title']}\" — {$r['snippet']}\n";
+            }
+        }
+        return $out;
+    }
+
+    /**
+     * Brainstorm mode, item-level: one chip = one mode, run against a single
+     * item with the bounded pack above. Modes:
+     *   riff | questions | challenge → subitem proposals (create_items)
+     *   expand                       → a rewritten description (edit_items)
+     *   research                     → web-sourced description addition + subitems
+     *   mission_fit                  → display-only analysis (chat)
+     *
+     * AI guardrails: everything except mission_fit is a PROPOSAL — nothing is
+     * written until the user accepts it (execute_proposal). Description edits
+     * carry the item's post_modified so a stale proposal is refused.
+     *
+     * @return array|WP_Error
+     */
+    public function brainstorm_item($item_id, $mode, $steer = '', $conversation_id = null) {
+        $user_id = get_current_user_id();
+        if (!$user_id) {
+            return new WP_Error('auth_error', 'User not authenticated');
+        }
+        $item = get_post((int) $item_id);
+        if (!$item || $item->post_type !== 'post') {
+            return new WP_Error('invalid_item', 'Item not found');
+        }
+        if (!in_array($mode, self::BRAINSTORM_MODES, true)) {
+            return new WP_Error('invalid_mode', 'Unknown brainstorm mode');
+        }
+        $steer = mb_substr(trim(wp_strip_all_tags((string) $steer)), 0, 500);
+
+        $pack     = $this->build_item_brainstorm_pack($item);
+        $pack_txt = $this->format_item_brainstorm_pack($pack);
+        $page_id  = (int) $pack['page_id'];
+        $steer_sys = $steer !== '' ? " The user also gave this steer — follow it: " . $steer : '';
+        $ai_client = WCP_AI_Client::instance();
+
+        $labels = array('riff' => 'Riff on item', 'expand' => 'Make comprehensive', 'research' => 'Web research', 'questions' => 'Open questions & gaps', 'challenge' => 'Challenge it', 'mission_fit' => 'Goal & mission fit');
+        if ($conversation_id) {
+            WCP_Conversations_Manager::instance()->add_message($conversation_id, 'user', '[Brainstorm: ' . $labels[$mode] . ']' . ($steer !== '' ? ' ' . $steer : ''));
+        }
+
+        // ── mission_fit: display-only analysis ────────────────────────────
+        if ($mode === 'mission_fit') {
+            if ($pack['mission'] === '') {
+                return array('outcome' => 'chat', 'message' => 'No mission or goal is set for this item\'s page yet, so there is nothing to measure it against. Set one in the Mission panel, then try again.');
+            }
+            $sys = "You assess how well one item serves the user's goals. Using only the mission/goal context given, say: "
+                 . "which goal or priority it serves (quote the relevant wording), how directly it does, what is missing or weak "
+                 . "between this item and that goal, and 2-4 concrete next moves. Be honest if it doesn't fit. "
+                 . "Markdown, under 250 words." . $steer_sys;
+            $response = $ai_client->request_with_conversation($sys, $pack_txt, array(), 1024, 90);
+            if (is_wp_error($response)) {
+                return $response;
+            }
+            WCP_AI_Logger::instance()->log_action('brainstorm_mission_fit', array(
+                'model' => $response['model'], 'prompt' => $sys . "\n\n" . $pack_txt, 'input_context' => $pack,
+                'output' => $response['content'], 'context_post_id' => $item->ID, 'user_id' => $user_id,
+            ));
+            if ($conversation_id) {
+                WCP_Conversations_Manager::instance()->add_message($conversation_id, 'assistant', $response['content']);
+            }
+            return array('outcome' => 'chat', 'message' => $response['content']);
+        }
+
+        // ── expand: rewrite the description ───────────────────────────────
+        if ($mode === 'expand') {
+            $sys = "You build out the description of one item in a personal knowledge base into a comprehensive, well-structured "
+                 . "Markdown description. Keep everything the existing description already says, and its intent and tone; add what "
+                 . "is missing — context, scope, key considerations, an approach or steps, success criteria — as suits the item. "
+                 . "Do not invent facts about the user's situation: where something is unknown, list it under an \"Open questions\" "
+                 . "heading instead. Return ONLY a JSON object: {\"content\": \"<the full new description in Markdown>\"}."
+                 . $steer_sys;
+            $response = $ai_client->request_with_conversation($sys, $pack_txt, array(), 4096, 120);
+            if (is_wp_error($response)) {
+                return $response;
+            }
+            if (($response['stop_reason'] ?? null) === 'max_tokens') {
+                return new WP_Error('response_truncated', 'The AI response was cut off before it finished. Try again.');
+            }
+            $parsed = $this->parse_json_response($response['content']);
+            if (is_wp_error($parsed)) {
+                return $parsed;
+            }
+            $new_content = is_array($parsed) ? trim((string) ($parsed['content'] ?? '')) : '';
+            if ($new_content === '') {
+                return new WP_Error('invalid_response', 'AI did not return a description');
+            }
+            $log_id = WCP_AI_Logger::instance()->log_action('brainstorm_expand', array(
+                'model' => $response['model'], 'prompt' => $sys . "\n\n" . $pack_txt, 'input_context' => $pack,
+                'output' => $parsed, 'context_post_id' => $item->ID, 'user_id' => $user_id,
+            ));
+            $proposal = $this->brainstorm_edit_proposal($item, $new_content, $page_id, $conversation_id);
+            return $this->brainstorm_finish(array($proposal), $page_id, $conversation_id, $log_id, 'edit_items', $response);
+        }
+
+        // ── research: web-sourced build-out ───────────────────────────────
+        if ($mode === 'research') {
+            return $this->brainstorm_research($item, $pack, $pack_txt, $steer, $steer_sys, $conversation_id);
+        }
+
+        // ── riff / questions / challenge: subitem proposals ───────────────
+        $focus = array(
+            'riff'      => "Riff on this item: propose new SUBITEMS — alternative angles, variations, adjacent ideas, reframings or constituent parts. Each must be a distinct, concrete idea, not a restatement of the item or of its existing subitems.",
+            'questions' => "Surface the open questions and gaps around this item: what is unclear, which assumptions are unstated and worth testing, and what needs to be found out. Each subitem's title is the question or unknown; its content says why it matters and how to find out.",
+            'challenge' => "Play devil's advocate against this item: its risks, counter-arguments, failure modes and the strongest objections. Each subitem's title is the risk or objection; its content says why it could be true and a possible mitigation or test.",
+        );
+        $sys = "You are brainstorming around one item in a personal knowledge base. " . $focus[$mode] . " Propose up to 6 subitems. "
+             . "Return ONLY a JSON array: [{\"title\": \"...\", \"content\": \"...\", \"item_type\": \"task|note|learning|spec\"}]. "
+             . "Content is short Markdown (a few lines)." . $steer_sys;
+        $response = $ai_client->request_with_conversation($sys, $pack_txt, array(), 4096, 120);
+        if (is_wp_error($response)) {
+            return $response;
+        }
+        if (($response['stop_reason'] ?? null) === 'max_tokens') {
+            return new WP_Error('response_truncated', 'The AI response was cut off before it finished. Try again.');
+        }
+        $parsed = $this->parse_json_response($response['content']);
+        if (is_wp_error($parsed)) {
+            return $parsed;
+        }
+        $entries = $this->brainstorm_clean_entries(is_array($parsed) ? $parsed : array(), $pack['child_titles']);
+        if (empty($entries)) {
+            return new WP_Error('no_matching_items', 'The AI did not propose anything usable. Try again, or add a steer.');
+        }
+        $log_id = WCP_AI_Logger::instance()->log_action('brainstorm_' . $mode, array(
+            'model' => $response['model'], 'prompt' => $sys . "\n\n" . $pack_txt, 'input_context' => $pack,
+            'output' => $entries, 'context_post_id' => $item->ID, 'user_id' => $user_id,
+        ));
+        $proposals = array();
+        foreach ($entries as $entry) {
+            $proposals[] = $this->brainstorm_subitem_proposal($item, $entry, $page_id, $conversation_id);
+        }
+        return $this->brainstorm_finish($proposals, $page_id, $conversation_id, $log_id, 'create_items', $response);
+    }
+
+    /**
+     * Validate model-proposed subitems: title + content required, known type,
+     * capped, and no duplicates of existing subitem titles (or of each other).
+     */
+    private function brainstorm_clean_entries($entries, $existing_titles = array()) {
+        $seen = array_map('mb_strtolower', array_map('strval', $existing_titles));
+        $out = array();
+        foreach ($entries as $e) {
+            if (!is_array($e)) {
+                continue;
+            }
+            $title   = trim(sanitize_text_field((string) ($e['title'] ?? '')));
+            $content = trim(sanitize_textarea_field((string) ($e['content'] ?? '')));
+            if ($title === '' || $content === '' || in_array(mb_strtolower($title), $seen, true)) {
+                continue;
+            }
+            $seen[] = mb_strtolower($title);
+            $type = in_array($e['item_type'] ?? '', array('task', 'note', 'learning', 'spec'), true) ? $e['item_type'] : 'note';
+            $clean = array('title' => $title, 'content' => $content, 'item_type' => $type);
+            if (!empty($e['url'])) {
+                $clean['url'] = esc_url_raw((string) $e['url']);
+            }
+            $out[] = $clean;
+            if (count($out) >= self::BRAINSTORM_MAX_PROPOSALS) {
+                break;
+            }
+        }
+        return $out;
+    }
+
+    private function brainstorm_subitem_proposal($item, $entry, $page_id, $conversation_id) {
+        $proposal_id = wp_generate_uuid4();
+        return array(
+            'proposal_id'     => $proposal_id,
+            'action_type'     => 'generate-multiple',
+            'item'            => $entry,
+            'parent_item_id'  => $item->ID,   // nests under the item; inherits its contexts on accept
+            'parent_title'    => $item->post_title,
+            'conversation_id' => $conversation_id,
+            'page_id'         => $page_id,
+            'created_at'      => current_time('mysql'),
+        );
+    }
+
+    private function brainstorm_edit_proposal($item, $new_content, $page_id, $conversation_id) {
+        $proposal_id = wp_generate_uuid4();
+        return array(
+            'proposal_id'     => $proposal_id,
+            'action_type'     => 'edit_item',
+            'item_id'         => $item->ID,
+            'item'            => array('title' => $item->post_title, 'content' => $new_content),
+            'original'        => array('title' => $item->post_title, 'content' => $item->post_content),
+            // Stale-write guard: execute_proposal refuses if the item changed since.
+            'base_modified'   => $item->post_modified_gmt,
+            'conversation_id' => $conversation_id,
+            'page_id'         => $page_id,
+            'created_at'      => current_time('mysql'),
+        );
+    }
+
+    /** Store a brainstorm batch (proposal + batch transients) and shape the widget result. */
+    private function brainstorm_finish($proposals, $page_id, $conversation_id, $log_action_id, $outcome, $response) {
+        $batch_id = wp_generate_uuid4();
+        foreach ($proposals as $i => $p) {
+            $proposals[$i]['batch_id'] = $batch_id;
+            $proposals[$i]['index']    = $i;
+            set_transient('wcp_proposal_' . $p['proposal_id'], $proposals[$i], HOUR_IN_SECONDS);
+        }
+        set_transient('wcp_batch_' . $batch_id, array(
+            'proposal_ids'    => array_column($proposals, 'proposal_id'),
+            'page_id'         => $page_id,
+            'conversation_id' => $conversation_id,
+            'log_action_id'   => $log_action_id,
+        ), HOUR_IN_SECONDS);
+        return array(
+            'outcome'   => $outcome,
+            'proposals' => $proposals,
+            'batch_id'  => $batch_id,
+            'metadata'  => array('model' => $response['model'] ?? '', 'tokens' => $response['usage'] ?? null),
+        );
+    }
+
+    /**
+     * Brainstorm "Web research": derive a query from the item, search the web
+     * (Exa, same client as Find references — not gated on Researcher mode), then
+     * ONE model call restricted to those sources proposes a description addition
+     * with [n] citations plus new subitems. Cited indexes are validated against
+     * the sources actually fetched; ungrounded subitems are dropped.
+     */
+    private function brainstorm_research($item, $pack, $pack_txt, $steer, $steer_sys, $conversation_id) {
+        $user_id  = get_current_user_id();
+        $page_id  = (int) $pack['page_id'];
+        $exa      = WCP_Exa_Client::instance();
+        if (!$exa->is_configured()) {
+            return new WP_Error('not_configured', 'Exa API key not configured. Add one in WP Copilot → Settings.');
+        }
+        $ai_client = WCP_AI_Client::instance();
+
+        // 1. A concise search query for this item.
+        $q_sys = "Write ONE concise natural-language web search query that would find authoritative material to help build out the "
+               . "item below (its subject and what is missing from it). Use at most 15 words." . $steer_sys . " Return ONLY the query, no quotes or commentary.";
+        $q_resp = $ai_client->request_with_conversation($q_sys, mb_substr($pack_txt, 0, 3000), array(), 150, 30);
+        $query = !is_wp_error($q_resp) ? trim(trim($q_resp['content']), "\"' \n") : '';
+        if ($query === '') {
+            $query = $item->post_title;
+        }
+        $query = mb_substr($query, 0, 200); // belt and braces: the model can ignore "at most 15 words"
+
+        // 2. Search.
+        $findings = $exa->search($query, 6);
+        if (is_wp_error($findings)) {
+            return $findings;
+        }
+        $sources = array();
+        foreach ($findings as $f) {
+            if (!empty($f['url'])) {
+                $sources[] = array('title' => (string) ($f['title'] ?? $f['url']), 'url' => esc_url_raw($f['url']), 'text' => (string) ($f['snippet'] ?? ''));
+            }
+        }
+        if (empty($sources)) {
+            return new WP_Error('no_results', 'The web search found nothing usable for this item.');
+        }
+
+        // 3. One synthesis call, restricted to the numbered sources.
+        $listing = '';
+        foreach ($sources as $i => $src) {
+            $listing .= ($i + 1) . ". {$src['title']}\n   URL: {$src['url']}\n   Text: {$src['text']}\n\n";
+        }
+        $max_n = count($sources);
+        $sys = "You build out one item in a personal knowledge base using ONLY the numbered web sources provided. Return ONLY a JSON object: "
+             . "{\"addition\": \"<Markdown, 150-400 words of specific, useful points that extend the item's description, every factual claim "
+             . "followed by its source number like [2]>\", \"new_items\": [{\"title\": \"...\", \"content\": \"<short Markdown, citing [n]>\", "
+             . "\"item_type\": \"task|note|learning|spec\", \"sources\": [<source numbers>]}]}. Up to 5 new_items — concrete subitems worth "
+             . "adding, each grounded in at least one source. Do not repeat what the description already says. Never state anything the sources "
+             . "do not support, and never use a source number higher than {$max_n}." . $steer_sys;
+        $usr = $pack_txt . "\nWeb sources:\n" . $listing;
+        $response = $ai_client->request_with_conversation($sys, $usr, array(), 4096, 120);
+        if (is_wp_error($response)) {
+            return $response;
+        }
+        if (($response['stop_reason'] ?? null) === 'max_tokens') {
+            return new WP_Error('response_truncated', 'The AI response was cut off before it finished. Try again.');
+        }
+        $parsed = $this->parse_json_response($response['content']);
+        if (is_wp_error($parsed)) {
+            return $parsed;
+        }
+        $parsed = is_array($parsed) ? $parsed : array();
+
+        // 4. Validate citations: drop markers that point outside the fetched sources.
+        $valid = function ($n) use ($max_n) { return $n >= 1 && $n <= $max_n; };
+        $cited = array();
+        $addition = trim((string) ($parsed['addition'] ?? ''));
+        $addition = preg_replace_callback('/\s?\[(\d+)\]/', function ($m) use ($valid, &$cited) {
+            $n = (int) $m[1];
+            if (!$valid($n)) {
+                return '';
+            }
+            $cited[$n] = true;
+            return $m[0];
+        }, $addition);
+
+        $proposals = array();
+        if ($addition !== '') {
+            ksort($cited);
+            $sources_md = '';
+            foreach (array_keys($cited) as $n) {
+                $sources_md .= "{$n}. [" . str_replace(array('[', ']'), '', $sources[$n - 1]['title']) . "](" . $sources[$n - 1]['url'] . ")\n";
+            }
+            $existing = trim($item->post_content);
+            $new_content = ($existing !== '' ? $existing . "\n\n" : '') . "## Research notes\n\n" . $addition
+                         . ($sources_md !== '' ? "\n\n**Sources**\n\n" . $sources_md : '');
+            $proposals[] = $this->brainstorm_edit_proposal($item, $new_content, $page_id, $conversation_id);
+        }
+
+        $entries = array();
+        foreach ((array) ($parsed['new_items'] ?? array()) as $ni) {
+            if (!is_array($ni)) {
+                continue;
+            }
+            $ns = array_values(array_filter(array_map('intval', (array) ($ni['sources'] ?? array())), $valid));
+            if (empty($ns)) {
+                continue; // ungrounded — drop
+            }
+            $ni['url'] = $sources[$ns[0] - 1]['url']; // first grounding source; surfaces as the item's source link
+            $entries[] = $ni;
+        }
+        foreach ($this->brainstorm_clean_entries($entries, $pack['child_titles']) as $entry) {
+            $proposals[] = $this->brainstorm_subitem_proposal($item, $entry, $page_id, $conversation_id);
+        }
+        if (empty($proposals)) {
+            return new WP_Error('no_matching_items', 'The research did not produce anything usable. Try again, or add a steer.');
+        }
+
+        $log_id = WCP_AI_Logger::instance()->log_action('brainstorm_research', array(
+            'model' => $response['model'], 'prompt' => $sys . "\n\n" . $usr, 'input_context' => array('pack' => $pack, 'query' => $query, 'sources' => array_map(function ($s) { return array('title' => $s['title'], 'url' => $s['url']); }, $sources)),
+            'output' => $parsed, 'context_post_id' => $item->ID, 'user_id' => $user_id,
+        ));
+        $result = $this->brainstorm_finish($proposals, $page_id, $conversation_id, $log_id, 'create_items', $response);
+        $result['message'] = 'Searched the web for: "' . $query . '"';
+        return $result;
+    }
+
     /**
      * Brainstorm: for each item in scope, riffs on it per the user's
      * instruction (or "brainstorm related ideas" by default) and proposes
@@ -4007,6 +4441,9 @@ class WCP_AI_Actions {
         $auth_target_id = null;
         if ($proposal_action_type === 'edit_item' || $proposal_action_type === 'associate_item') {
             $auth_target_id = (int) ($proposal['item_id'] ?? 0);
+        } elseif (!empty($proposal['parent_item_id'])) {
+            // Nesting under an item: the write target is that item, so check its owner.
+            $auth_target_id = (int) $proposal['parent_item_id'];
         } elseif ($proposal_action_type !== 'extract_memories') {
             $auth_target_id = (int) $page_id;
         }
@@ -4274,6 +4711,13 @@ class WCP_AI_Actions {
 
             if (!$item_id || get_post_type($item_id) !== 'post') {
                 return new WP_Error('invalid_proposal', 'Edit proposal refers to a missing item');
+            }
+
+            // Stale-write guard (Brainstorm edits carry the post_modified they were
+            // based on): refuse rather than overwrite changes made since.
+            if (!empty($proposal['base_modified']) && get_post_field('post_modified_gmt', $item_id) !== $proposal['base_modified']) {
+                delete_transient('wcp_proposal_' . $proposal_id);
+                return new WP_Error('stale_proposal', 'This item changed since the suggestion was made — run it again.');
             }
 
             $update = array(

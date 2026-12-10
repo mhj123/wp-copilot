@@ -126,6 +126,9 @@ $_writing_mode = $_can_write && get_post_meta($item->ID, '_wcp_writing_mode', tr
         <button type="button" class="wcp-writing-toggle wcp-edit-link<?php echo $_writing_mode ? ' active' : ''; ?>" data-item-id="<?php echo esc_attr($item->ID); ?>" data-on="<?php echo $_writing_mode ? '1' : '0'; ?>" title="<?php esc_attr_e('Writing mode: show as a paragraph you can highlight phrases in', 'work-copilot-theme'); ?>">[write]</button>
         <?php endif; ?>
         <button type="button" class="wcp-item-ai-btn wcp-edit-link" data-item-id="<?php echo esc_attr($item->ID); ?>" title="AI actions">[ai]</button>
+        <?php if (get_option('wcp_ai_enabled', false) && current_user_can('edit_post', $item->ID)) : ?>
+        <a href="<?php echo esc_url(add_query_arg('brainstorm', '1', get_permalink($item->ID))); ?>" class="wcp-item-brainstorm-link wcp-edit-link" title="Brainstorm this item: related items, other places it could live, and AI chat chips">[brainstorm]</a>
+        <?php endif; ?>
         <button type="button" class="wcp-desc-toggle wcp-edit-link" data-item-id="<?php echo esc_attr($item->ID); ?>" title="Show/hide description">[desc]</button>
         <?php if (!empty($_item_has_children)) : ?>
         <button type="button" class="wcp-subitems-toggle wcp-edit-link" data-item-id="<?php echo esc_attr($item->ID); ?>" title="Show/hide subitems">[subitems]</button>

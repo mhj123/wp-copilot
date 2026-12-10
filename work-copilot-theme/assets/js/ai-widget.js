@@ -34,6 +34,12 @@
             if (wcpAiWidgetData.embedded) {
                 this.contextMode = 'corpus';
             }
+            // Item mode (Brainstorm, single item): chat context is the item itself,
+            // and the widget starts open beside the item.
+            if (wcpAiWidgetData.mode === 'item') {
+                this.contextMode = 'item';
+                this.openWidget();
+            }
             this.bindEvents();
             this.initConversation();
             this.fetchActiveMission();
@@ -306,6 +312,12 @@
                     e.preventDefault();
                     this.sendMessage();
                 }
+            });
+
+            // Brainstorm chips (item mode): one click runs one mode against the item.
+            $(document).on('click', '.wcp-ai-brainstorm-chip', (e) => {
+                const $chip = $(e.currentTarget);
+                this.runBrainstorm($chip.data('mode'), $chip.text().trim());
             });
 
             // Find references — confirm/cancel the derived (or edited) query
@@ -610,7 +622,8 @@
                     xhr.setRequestHeader('X-WP-Nonce', wcpAiWidgetData.nonce);
                 },
                 data: {
-                    page_id: wcpAiWidgetData.pageId
+                    // Item mode keeps one conversation per item (keyed on the item's post ID).
+                    page_id: wcpAiWidgetData.mode === 'item' ? wcpAiWidgetData.itemId : wcpAiWidgetData.pageId
                 },
                 success: (response) => {
                     if (response.success) {
@@ -933,7 +946,7 @@
 
             // No chip selected (and not a re-send from a suggestion): ask the
             // router which action fits. Suggestion only — the user picks.
-            const route = !opts.skipRoute && this.currentAction === 'chat' && prompt.split(/\s+/).length >= 3;
+            const route = wcpAiWidgetData.mode !== 'item' && !opts.skipRoute && this.currentAction === 'chat' && prompt.split(/\s+/).length >= 3;
 
             // Clear input and show loading
             $('#wcp-ai-prompt').val('');
@@ -979,6 +992,9 @@
             if (this.contextMode === 'select') {
                 data.selected_pages = this.selectedPages;
             }
+            if (wcpAiWidgetData.mode === 'item') {
+                data.item_id = wcpAiWidgetData.itemId;
+            }
 
             $.ajax({
                 url: wcpAiWidgetData.restUrl + '/ai/actions/execute',
@@ -1003,6 +1019,57 @@
                 error: (xhr) => {
                     this.showLoading(false);
                     $('.wcp-ai-send-btn').prop('disabled', false);
+                    this.showError('Connection error: ' + xhr.statusText);
+                }
+            });
+        },
+
+        /**
+         * Brainstorm (item mode): run one mode against the current item. The chat
+         * box is an optional steer. Results are proposals (or a display-only
+         * reply) rendered through the usual handlers; nothing is written until
+         * the user accepts in the approval panel.
+         */
+        runBrainstorm: function(mode, label) {
+            if (!mode || wcpAiWidgetData.mode !== 'item') { return; }
+            const steer = $('#wcp-ai-prompt').val().trim();
+            $('#wcp-ai-prompt').val('');
+            this.appendMessage('user', label + (steer ? ' — ' + steer : ''));
+            this.showLoading(true, mode === 'research' ? 'Searching the web and reading sources…' : 'Brainstorming…');
+            $('.wcp-ai-brainstorm-chip').prop('disabled', true);
+
+            $.ajax({
+                url: wcpAiWidgetData.restUrl + '/ai/actions/execute',
+                method: 'POST',
+                beforeSend: (xhr) => {
+                    xhr.setRequestHeader('X-WP-Nonce', wcpAiWidgetData.nonce);
+                },
+                data: {
+                    action_type: 'brainstorm_item',
+                    brainstorm_mode: mode,
+                    item_id: wcpAiWidgetData.itemId,
+                    prompt: steer || '(none)',
+                    page_id: wcpAiWidgetData.pageId,
+                    conversation_id: this.conversationId,
+                    context_mode: 'item',
+                    model: this.selectedModel,
+                    thinking_budget: this.thinkingBudget
+                },
+                success: (response) => {
+                    this.showLoading(false);
+                    $('.wcp-ai-brainstorm-chip').prop('disabled', false);
+                    if (response.success) {
+                        if (response.result && response.result.message && response.result.outcome !== 'chat') {
+                            this.appendMessage('assistant', response.result.message);
+                        }
+                        this.handleActionResult(response.result);
+                    } else {
+                        this.showError(response.message || 'Brainstorm failed');
+                    }
+                },
+                error: (xhr) => {
+                    this.showLoading(false);
+                    $('.wcp-ai-brainstorm-chip').prop('disabled', false);
                     this.showError('Connection error: ' + xhr.statusText);
                 }
             });
@@ -1444,8 +1511,42 @@
             $('.wcp-ai-approval-description').text('Select the items you want to create, then click Create Selected.');
             $('.wcp-ai-accept-label').text('Create Selected');
 
+            // Mixed batches (e.g. Brainstorm web research: a description addition
+            // plus subitems) need a label that fits both kinds of card.
+            const hasEdits = proposals.some((p) => p.action_type === 'edit_item');
+            if (hasEdits) {
+                $('.wcp-ai-approval-title').text('Review Brainstorm Suggestions');
+                $('.wcp-ai-approval-description').text('Select what you want to apply, then click Apply Selected.');
+                $('.wcp-ai-accept-label').text('Apply Selected');
+            }
+
             proposals.forEach((proposal, index) => {
                 const item = proposal.item;
+
+                // A suggested change to an existing item's description. Shows only
+                // the part being ADDED when the new text extends the old one, else
+                // the full replacement.
+                if (proposal.action_type === 'edit_item') {
+                    const oldText = ((proposal.original && proposal.original.content) || '').trim();
+                    const newText = (item.content || '').trim();
+                    const appended = oldText !== '' && newText.indexOf(oldText) === 0;
+                    const shown = appended ? newText.slice(oldText.length).trim() : newText;
+                    const $editCard = $('<div>')
+                        .addClass('wcp-ai-proposal-card selected')
+                        .attr('data-proposal-id', proposal.proposal_id)
+                        .append(
+                            $('<label>').addClass('wcp-proposal-checkbox').append(
+                                $('<input>').attr('type', 'checkbox').prop('checked', true).val(proposal.proposal_id)
+                            ),
+                            $('<h5>').text((appended ? 'Add to description: ' : 'New description: ') + item.title),
+                            typeof window.wcpSafeMarkdown === 'function'
+                                ? $('<div>').addClass('wcp-ai-proposal-content').html(window.wcpSafeMarkdown(shown))
+                                : $('<div>').addClass('wcp-ai-proposal-content').text(shown)
+                        );
+                    $container.append($editCard);
+                    return;
+                }
+
                 const $proposalCard = $('<div>')
                     .addClass('wcp-ai-proposal-card selected')
                     .attr('data-proposal-id', proposal.proposal_id)
@@ -1462,6 +1563,9 @@
                         proposal.target_heading_title ? $('<div>')
                             .addClass('wcp-ai-proposal-meta')
                             .append($('<strong>').text('Under heading: '), document.createTextNode(proposal.target_heading_title)) : '',
+                        proposal.parent_title ? $('<div>')
+                            .addClass('wcp-ai-proposal-meta')
+                            .append($('<strong>').text('Subitem of: '), document.createTextNode(proposal.parent_title)) : '',
                         item.url ? $('<a>')
                             .addClass('wcp-ai-proposal-source')
                             .attr({ href: item.url, target: '_blank', rel: 'noopener' })
