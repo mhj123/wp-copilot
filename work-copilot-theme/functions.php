@@ -173,6 +173,29 @@ function wcp_theme_workspace_ui() {
 }
 add_action('wp_enqueue_scripts', 'wcp_theme_workspace_ui', 100);
 
+// MJPM v2 site skin ("MJPM Chat Redesign v2"): warm cream surfaces, terracotta
+// accent, light sidebar, dark pill buttons. Loaded after every other theme and
+// plugin stylesheet and mostly re-points the --wcp-* tokens, so it is
+// presentation only. The AI widget has its own skin (ai-widget-v2.css), which
+// shares these fonts. Fonts load from Google Fonts as the design specifies, and
+// the skin falls back to system fonts if they don't.
+function wcp_theme_v2_skin() {
+    wp_enqueue_style(
+        'wcp-v2-fonts',
+        'https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap',
+        array(),
+        null
+    );
+    $path = get_template_directory() . '/assets/css/theme-v2.css';
+    wp_enqueue_style(
+        'wcp-theme-v2',
+        get_template_directory_uri() . '/assets/css/theme-v2.css',
+        array('wcp-workspace-ui', 'wcp-v2-fonts'),
+        file_exists($path) ? filemtime($path) : false
+    );
+}
+add_action('wp_enqueue_scripts', 'wcp_theme_v2_skin', 110);
+
 /**
  * Return a stable pastel accent for the top-level page that owns the current
  * view. Descendants inherit it, so a user keeps a visual sense of place while
@@ -477,6 +500,19 @@ function wcp_theme_enqueue_ai_widget() {
         get_template_directory_uri() . '/assets/css/ai-widget.css',
         array(),
         file_exists($widget_css_path) ? filemtime($widget_css_path) : false
+    );
+
+    // MJPM v2 skin: loaded after ai-widget.css, it restyles all three widget
+    // instances (Chat tab, page side panel, Brainstorm item mode) to the
+    // "MJPM Chat Redesign v2" design. Presentation only. Fonts come from Google
+    // Fonts (Instrument Sans for UI, JetBrains Mono for small labels), as the
+    // design specifies; the skin falls back to system fonts if they don't load.
+    $widget_v2_path = get_template_directory() . '/assets/css/ai-widget-v2.css';
+    wp_enqueue_style(
+        'wcp-ai-widget-v2',
+        get_template_directory_uri() . '/assets/css/ai-widget-v2.css',
+        array('wcp-ai-widget', 'wcp-v2-fonts'), // fonts are enqueued by wcp_theme_v2_skin()
+        file_exists($widget_v2_path) ? filemtime($widget_v2_path) : false
     );
 
     // Markdown renderer is registered unconditionally in wcp_theme_scripts()

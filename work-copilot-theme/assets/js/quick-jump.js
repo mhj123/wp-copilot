@@ -235,6 +235,15 @@ jQuery(document).ready(function ($) {
         }
     });
 
+    // Sidebar search box: the same palette as the keyboard chord. The hint shows
+    // Ctrl K off macOS.
+    $(document).on('click', '.wcp-sidebar-search', function () {
+        jump.isOpen ? jump.close() : jump.open();
+    });
+    if (!/Mac|iPhone|iPad/.test(navigator.platform || '')) {
+        $('.wcp-sidebar-search-kbd').text('Ctrl K');
+    }
+
     // Close/navigate. Bound at document level rather than on the input so it
     // still works if focus has moved out of the field.
     $(document).on('keydown', function (e) {
