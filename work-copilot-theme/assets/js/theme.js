@@ -157,6 +157,9 @@ jQuery(document).ready(function($) {
             structureLoaded = true;
             loadStructureTree();
         }
+        if (tab === 'today' && wcpThemeData.isLoggedIn) {
+            loadToday(todayState.date);
+        }
         if (tab === 'landscape' && wcpThemeData.isLoggedIn) {
             // Re-render on every show: the treemap is sized from the container's width.
             loadLandscape();
@@ -176,6 +179,259 @@ jQuery(document).ready(function($) {
         var open = !$row.hasClass('wcp-actions-open');
         $row.toggleClass('wcp-actions-open', open);
         $(this).attr('aria-expanded', open ? 'true' : 'false');
+    });
+
+    // ── Today tab ────────────────────────────────────────────────────
+    // A day's plan: brain-dump, surfaced reminders/learnings, free calendar slots (each takes
+    // free text and/or looked-up items) and page/subpage cards (recent items + AI summary and
+    // next step, on demand, display-only). Notes/slots/cards autosave to one record per day.
+    var todayState = { date: '', data: null, saveTimer: null, lookupTimer: null };
+
+    function todayAjax(method, path, data) {
+        var opts = { url: wcpThemeData.restUrl + path, method: method,
+            beforeSend: function(xhr) { xhr.setRequestHeader('X-WP-Nonce', wcpThemeData.nonce); } };
+        if (method === 'GET') { opts.data = data || {}; }
+        else { opts.contentType = 'application/json'; opts.data = JSON.stringify(data || {}); }
+        return $.ajax(opts);
+    }
+
+    function loadToday(date) {
+        var $box = $('#wcp-today');
+        todayAjax('GET', '/today', date ? { date: date } : {}).done(function(r) {
+            todayState.date = r.date;
+            todayState.data = r;
+            renderToday();
+        }).fail(function(xhr) {
+            $box.html('<p class="wcp-dash-empty" style="color:#c0392b;"></p>').find('p').text(recapError(xhr));
+        });
+    }
+
+    function todaySaveSoon() {
+        $('#wcp-today-status').text('Saving…');
+        clearTimeout(todayState.saveTimer);
+        todayState.saveTimer = setTimeout(function() {
+            var p = todayState.data.plan;
+            todayAjax('POST', '/today/plan', { date: todayState.date, notes: p.notes, slots: p.slots, cards: p.cards })
+                .done(function() { $('#wcp-today-status').text('Saved'); })
+                .fail(function(xhr) { $('#wcp-today-status').text('Not saved: ' + recapError(xhr)); });
+        }, 700);
+    }
+
+    function todayItemLink(it) {
+        return $('<a class="wcp-td-item">').attr('href', wcpThemeData.homeUrl + '/?p=' + it.id).text(it.title);
+    }
+
+    function todayItemList(items, empty) {
+        if (!items || !items.length) return $('<p class="wcp-dash-empty">').text(empty);
+        var $ul = $('<ul class="wcp-td-list">');
+        items.forEach(function(it) {
+            var $li = $('<li>').append(todayItemLink(it));
+            if (it.type) $li.append($('<span class="wcp-td-badge">').text(it.type));
+            if (it.due) $li.append($('<span class="wcp-td-due' + (it.overdue ? ' is-overdue' : '') + '">').text((it.overdue ? 'overdue ' : 'due ') + it.due));
+            else if (it.when) $li.append($('<span class="wcp-td-when">').text(it.when));
+            if (it.excerpt) $li.append($('<small>').text(it.excerpt));
+            $ul.append($li);
+        });
+        return $ul;
+    }
+
+    function renderToday() {
+        var d = todayState.data, plan = d.plan, $box = $('#wcp-today').empty();
+
+        // Header: date nav + save status
+        var $nav = $('<div class="wcp-td-nav">');
+        $nav.append($('<button type="button" class="wcp-btn wcp-td-day" data-shift="-1" aria-label="Previous day">‹</button>'));
+        $nav.append($('<input type="date" id="wcp-td-date" aria-label="Plan date">').val(d.date));
+        $nav.append($('<button type="button" class="wcp-btn wcp-td-day" data-shift="1" aria-label="Next day">›</button>'));
+        if (!d.is_today) $nav.append($('<button type="button" class="wcp-btn wcp-td-day" data-shift="0">Today</button>'));
+        $nav.append($('<span class="wcp-td-status" id="wcp-today-status">').text(''));
+        $box.append($nav);
+
+        // Row 1: brain-dump | surfaced
+        var $top = $('<div class="wcp-td-top">');
+        var $dump = $('<section class="wcp-td-card">').append($('<h3>').text('Brain dump'));
+        $dump.append($('<textarea id="wcp-td-notes" rows="9" placeholder="Ideas, worries, things to remember, rough plan for the day…">').val(plan.notes));
+        $dump.append($('<div class="wcp-td-actions">')
+            .append($('<button type="button" class="wcp-btn" id="wcp-td-surface">').text('Find related items'))
+            .append($('<span class="wcp-td-hint">').text('Matches what you wrote to your notes and learnings')));
+        $dump.append($('<div id="wcp-td-surfaced">'));
+        $top.append($dump);
+
+        var $side = $('<section class="wcp-td-card">').append($('<h3>').text('Reminders & learnings'));
+        $side.append($('<h4>').text('Due & overdue')).append(todayItemList(d.reminders, 'No open tasks due.'));
+        $side.append($('<h4>').text('Recent learnings')).append(todayItemList(d.learnings, 'No learnings yet.'));
+        $side.append($('<h4>').text('Best practices')).append(todayItemList(d.practices, 'Nothing tagged “best practice”.'));
+        $top.append($side);
+        $box.append($top);
+
+        // Row 2: schedule — events and free slots interleaved
+        var $sched = $('<section class="wcp-td-card">').append($('<h3>').text('Schedule · free slots ' + d.work_hours[0] + '–' + d.work_hours[1]));
+        var rows = [];
+        d.events.forEach(function(e) { rows.push({ t: e.all_day ? '00:00' : e.start, ev: e }); });
+        d.free_slots.forEach(function(sl) { rows.push({ t: sl.start, slot: sl }); });
+        rows.sort(function(a, b) { return a.t < b.t ? -1 : a.t > b.t ? 1 : 0; });
+        if (!rows.length) $sched.append($('<p class="wcp-dash-empty">').text(d.is_today ? 'No free slots left in working hours today.' : 'No free slots in working hours.'));
+        rows.forEach(function(r) {
+            if (r.ev) {
+                $sched.append($('<div class="wcp-td-event">')
+                    .append($('<span class="wcp-td-time">').text(r.ev.all_day ? 'All day' : r.ev.start + '–' + r.ev.end))
+                    .append($('<span>').text(r.ev.title)));
+            } else {
+                $sched.append(todaySlotRow(r.slot, plan.slots[r.slot.key] || { text: '', items: [] }));
+            }
+        });
+        $box.append($sched);
+
+        // Row 3: page cards
+        var $cards = $('<div class="wcp-td-cards">');
+        for (var i = 0; i < d.card_count; i++) {
+            $cards.append(todayCard(i, plan.cards[i] || 0));
+        }
+        $box.append($('<h3 class="wcp-td-h">').text('Focus areas'), $cards);
+    }
+
+    function todaySlotRow(slot, entry) {
+        var $r = $('<div class="wcp-td-slot">').attr('data-key', slot.key);
+        $r.append($('<span class="wcp-td-time">').text(slot.start + '–' + slot.end).append($('<small>').text(slot.minutes + ' min')));
+        var $body = $('<div class="wcp-td-slot-body">');
+        $body.append($('<input type="text" class="wcp-td-slot-text" placeholder="What will you do here?" maxlength="1000">').val(entry.text));
+        var $chips = $('<div class="wcp-td-chips">');
+        (entry.items || []).forEach(function(it) { $chips.append(todayChip(it)); });
+        $body.append($chips);
+        $body.append($('<div class="wcp-td-lookup">')
+            .append($('<input type="search" class="wcp-td-lookup-q" placeholder="+ Look up an item…" autocomplete="off">'))
+            .append($('<ul class="wcp-td-results" hidden>')));
+        return $r.append($body);
+    }
+
+    function todayChip(it) {
+        return $('<span class="wcp-td-chip">').attr('data-id', it.id)
+            .append(todayItemLink(it))
+            .append($('<button type="button" class="wcp-td-chip-x" aria-label="Remove">×</button>'));
+    }
+
+    function todayCard(idx, termId) {
+        var $c = $('<section class="wcp-td-card wcp-td-area">').attr('data-idx', idx);
+        var $sel = $('<select class="wcp-td-area-select" aria-label="Choose a page">').append($('<option value="0">').text('Choose a page…'));
+        todayState.data.pages.forEach(function(o) {
+            $sel.append($('<option>').val(o.term_id).text('  '.repeat(o.depth) + (o.depth ? '↳ ' : '') + o.name));
+        });
+        $sel.val(String(termId));
+        $c.append($sel).append($('<div class="wcp-td-area-body">'));
+        if (termId) loadTodayArea($c, termId);
+        return $c;
+    }
+
+    function loadTodayArea($card, termId) {
+        var $b = $card.find('.wcp-td-area-body').empty();
+        if (!termId) return;
+        $b.append($('<p class="wcp-dash-empty">').text('Loading…'));
+        todayAjax('GET', '/today/area', { term_id: termId }).done(function(a) {
+            $b.empty();
+            var $h = $('<div class="wcp-td-area-stats">').text(a.total + ' items · ' + a.this_week + ' touched this week · ' + a.open_tasks + ' open tasks');
+            if (a.url) $h.append($('<a class="wcp-td-open">').attr('href', a.url).text('Open page'));
+            $b.append($h, todayItemList(a.recent, 'Nothing here yet.'));
+            $b.append($('<button type="button" class="wcp-btn wcp-td-summarise">').attr('data-term', termId).text('Summarise & suggest next'));
+            $b.append($('<div class="wcp-td-ai">'));
+        }).fail(function(xhr) { $b.html('<p class="wcp-dash-empty" style="color:#c0392b;"></p>').find('p').text(recapError(xhr)); });
+    }
+
+    // Events
+    $(document).on('change', '#wcp-td-date', function() { if (this.value) loadToday(this.value); });
+    $(document).on('click', '.wcp-td-day', function() {
+        var shift = parseInt($(this).data('shift'), 10), base = new Date(todayState.date + 'T12:00:00');
+        if (shift === 0) { loadToday(''); return; }
+        base.setDate(base.getDate() + shift);
+        loadToday(base.getFullYear() + '-' + ('0' + (base.getMonth() + 1)).slice(-2) + '-' + ('0' + base.getDate()).slice(-2));
+    });
+    $(document).on('input', '#wcp-td-notes', function() { todayState.data.plan.notes = this.value; todaySaveSoon(); });
+
+    $(document).on('click', '#wcp-td-surface', function() {
+        var $btn = $(this), text = $('#wcp-td-notes').val().trim(), $out = $('#wcp-td-surfaced');
+        if (!text) { $out.html('<p class="wcp-dash-empty">Write something first.</p>'); return; }
+        $btn.prop('disabled', true).text('Searching…');
+        todayAjax('POST', '/today/surface', { text: text }).done(function(r) {
+            $out.empty();
+            if (!r.success) { $out.append($('<p class="wcp-dash-empty">').text(r.message || 'Could not match.')); return; }
+            $out.append($('<h4>').text('Related to your notes')).append(todayItemList(r.items, 'Nothing close enough.'));
+        }).fail(function(xhr) { $out.empty().append($('<p class="wcp-dash-empty">').text(recapError(xhr))); })
+          .always(function() { $btn.prop('disabled', false).text('Find related items'); });
+    });
+
+    function todaySlot(key) {
+        var slots = todayState.data.plan.slots;
+        if (Array.isArray(slots)) slots = todayState.data.plan.slots = {};
+        return slots[key] || (slots[key] = { text: '', items: [] });
+    }
+
+    $(document).on('input', '.wcp-td-slot-text', function() {
+        todaySlot($(this).closest('.wcp-td-slot').data('key')).text = this.value;
+        todaySaveSoon();
+    });
+
+    $(document).on('input', '.wcp-td-lookup-q', function() {
+        var $in = $(this), $res = $in.siblings('.wcp-td-results'), q = this.value.trim();
+        clearTimeout(todayState.lookupTimer);
+        if (q.length < 2) { $res.attr('hidden', true).empty(); return; }
+        todayState.lookupTimer = setTimeout(function() {
+            todayAjax('GET', '/today/lookup', { q: q }).done(function(r) {
+                $res.empty();
+                (r.items || []).forEach(function(it) {
+                    $res.append($('<li>').append($('<button type="button" class="wcp-td-pick">').attr('data-id', it.id).text(it.title)));
+                });
+                if (!(r.items || []).length) $res.append($('<li class="wcp-td-none">').text('No matches'));
+                $res.attr('hidden', false);
+            });
+        }, 250);
+    });
+
+    $(document).on('click', '.wcp-td-pick', function() {
+        var $row = $(this).closest('.wcp-td-slot'), it = { id: $(this).data('id'), title: $(this).text() };
+        var slot = todaySlot($row.data('key'));
+        if (!slot.items.some(function(x) { return x.id === it.id; })) {
+            slot.items.push(it);
+            $row.find('.wcp-td-chips').append(todayChip(it));
+            todaySaveSoon();
+        }
+        $row.find('.wcp-td-lookup-q').val('');
+        $row.find('.wcp-td-results').attr('hidden', true).empty();
+    });
+
+    $(document).on('click', '.wcp-td-chip-x', function() {
+        var $chip = $(this).closest('.wcp-td-chip'), id = $chip.data('id'), slot = todaySlot($chip.closest('.wcp-td-slot').data('key'));
+        slot.items = slot.items.filter(function(x) { return x.id !== id; });
+        $chip.remove();
+        todaySaveSoon();
+    });
+
+    $(document).on('change', '.wcp-td-area-select', function() {
+        var $card = $(this).closest('.wcp-td-area'), tid = parseInt(this.value, 10) || 0, cards = todayState.data.plan.cards;
+        while (cards.length < todayState.data.card_count) cards.push(0);
+        cards[$card.data('idx')] = tid;
+        loadTodayArea($card, tid);
+        todaySaveSoon();
+    });
+
+    $(document).on('click', '.wcp-td-summarise', function() {
+        var $btn = $(this), $ai = $btn.siblings('.wcp-td-ai');
+        $btn.prop('disabled', true).text('Thinking…');
+        todayAjax('POST', '/today/area-summary', { term_id: $btn.data('term') }).done(function(r) {
+            $ai.empty();
+            if (r.summary) $ai.append($('<p class="wcp-td-summary">').text(r.summary));
+            if (r.next && r.next.length) {
+                $ai.append($('<h4>').text('Suggested next'));
+                var $ol = $('<ol class="wcp-td-next">');
+                r.next.forEach(function(n) { $ol.append($('<li>').append($('<b>').text(n.title)).append($('<small>').text(n.why))); });
+                $ai.append($ol, $('<p class="wcp-td-hint">').text('Suggestions only — nothing has been changed.'));
+            }
+            if (r.message) $ai.append($('<p class="wcp-dash-empty">').text(r.message));
+        }).fail(function(xhr) { $ai.empty().append($('<p class="wcp-dash-empty" style="color:#c0392b;">').text(recapError(xhr))); })
+          .always(function() { $btn.prop('disabled', false).text('Summarise & suggest next'); });
+    });
+
+    // Close lookup popovers when clicking elsewhere
+    $(document).on('click', function(e) {
+        if (!$(e.target).closest('.wcp-td-lookup').length) $('.wcp-td-results').attr('hidden', true);
     });
 
     // ── Landscape tab ────────────────────────────────────────────────

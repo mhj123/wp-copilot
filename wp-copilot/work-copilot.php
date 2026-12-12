@@ -65,6 +65,7 @@ class Work_Copilot {
         require_once WCP_PLUGIN_DIR . 'includes/class-prompt-builder.php';
         require_once WCP_PLUGIN_DIR . 'includes/class-ai-actions.php';
         require_once WCP_PLUGIN_DIR . 'includes/class-recap.php';
+        require_once WCP_PLUGIN_DIR . 'includes/class-today.php';
         require_once WCP_PLUGIN_DIR . 'includes/class-section-manager.php';
         require_once WCP_PLUGIN_DIR . 'includes/class-story-map.php';
         require_once WCP_PLUGIN_DIR . 'includes/class-researcher-mode.php';

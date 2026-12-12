@@ -256,6 +256,9 @@ foreach ($cal_events as $ev) {
         <h1 class="wcp-dashboard-date"><?php echo date('l, j F Y'); ?></h1>
         <div class="wcp-dash-tabs" role="tablist">
             <button type="button" class="wcp-dash-tab active" data-tab="dashboard" role="tab">Dashboard</button>
+            <?php if (current_user_can('edit_posts')) : ?>
+            <button type="button" class="wcp-dash-tab" data-tab="today" role="tab">Today</button>
+            <?php endif; ?>
             <button type="button" class="wcp-dash-tab" data-tab="structure" role="tab">Structure</button>
             <?php if (get_option('wcp_ai_enabled', false)) : ?>
             <button type="button" class="wcp-dash-tab" data-tab="chat" role="tab">Chat</button>
@@ -343,6 +346,13 @@ foreach ($cal_events as $ev) {
         <div id="wcp-recap-viewer" class="wcp-recap-viewer"></div>
         <h3 class="wcp-recap-list-title">Previous recaps</h3>
         <ul id="wcp-recap-list" class="wcp-recap-list"><li class="wcp-dash-empty">Loading&hellip;</li></ul>
+    </div>
+    <?php endif; ?>
+
+    <?php if (current_user_can('edit_posts')) : ?>
+    <!-- Today tab panel: day plan — brain-dump, reminders/learnings, free slots, page cards -->
+    <div id="wcp-dash-panel-today" class="wcp-dash-panel" style="display:none;">
+        <div id="wcp-today" class="wcp-today"><p class="wcp-dash-empty">Loading&hellip;</p></div>
     </div>
     <?php endif; ?>
 

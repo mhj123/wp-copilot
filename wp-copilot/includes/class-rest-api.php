@@ -336,6 +336,27 @@ class WCP_REST_API {
             'permission_callback' => array($this, 'check_permission'),
         ));
 
+        // Today: day plan, free slots, surfacing, per-page cards
+        $today = WCP_Today::instance();
+        register_rest_route($namespace, '/today', array(
+            array('methods' => 'GET',  'callback' => array($today, 'rest_get'),  'permission_callback' => array($this, 'check_permission')),
+        ));
+        register_rest_route($namespace, '/today/plan', array(
+            array('methods' => 'POST', 'callback' => array($today, 'rest_save'), 'permission_callback' => array($this, 'check_permission')),
+        ));
+        register_rest_route($namespace, '/today/lookup', array(
+            array('methods' => 'GET',  'callback' => array($today, 'rest_lookup'), 'permission_callback' => array($this, 'check_permission')),
+        ));
+        register_rest_route($namespace, '/today/surface', array(
+            array('methods' => 'POST', 'callback' => array($today, 'rest_surface'), 'permission_callback' => array($this, 'check_permission')),
+        ));
+        register_rest_route($namespace, '/today/area', array(
+            array('methods' => 'GET',  'callback' => array($today, 'rest_area'), 'permission_callback' => array($this, 'check_permission')),
+        ));
+        register_rest_route($namespace, '/today/area-summary', array(
+            array('methods' => 'POST', 'callback' => array($today, 'rest_area_summary'), 'permission_callback' => array($this, 'check_permission')),
+        ));
+
         // Landscape: taxonomy sized by content and coloured by recent activity
         register_rest_route($namespace, '/landscape', array(
             'methods'             => 'GET',
