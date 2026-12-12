@@ -886,3 +886,184 @@ a.wcp-add-page-btn:hover {
     .wcp-sidebar { display: none; }
     .wcp-content-wrapper { padding: 20px 14px 50px; }
 }
+
+/* ==========================================================================
+   15. Phones: stack multi-column layouts, make tab rows scroll
+   ========================================================================== */
+@media (max-width: 768px) {
+    .wcp-dash-three-col,
+    .wcp-dash-row {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .wcp-dash-tabs {
+        overflow-x: auto;
+        flex-wrap: nowrap;
+        scrollbar-width: none;
+        -webkit-overflow-scrolling: touch;
+    }
+
+    .wcp-dash-tabs::-webkit-scrollbar { display: none; }
+
+    .wcp-dash-tab {
+        flex: 0 0 auto;
+        white-space: nowrap;
+        padding: 10px 12px;
+    }
+
+    .wcp-dashboard-date { font-size: 24px; }
+
+    .wcp-content-wrapper img,
+    .wcp-content-wrapper table,
+    .wcp-content-wrapper pre {
+        max-width: 100%;
+    }
+
+    .wcp-content-wrapper pre,
+    .wcp-content-wrapper table {
+        overflow-x: auto;
+        display: block;
+    }
+
+    .wcp-btn,
+    .wcp-item-actions a,
+    .wcp-item-actions button {
+        min-height: 40px;
+    }
+
+    .wcp-ls-scope { width: 100%; min-width: 0; }
+}
+
+/* Item / page titles and rendered content wrap instead of truncating or clipping */
+.wcp-single-item .wcp-item-title {
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+    overflow-wrap: anywhere;
+}
+
+.wcp-single-item,
+.wcp-item-content {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.wcp-item-content pre,
+.wcp-item-description pre {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+@media (max-width: 768px) {
+    .wcp-item-content pre,
+    .wcp-item-description pre {
+        display: block;
+        overflow-x: visible;
+    }
+
+    .wcp-item-header { padding-bottom: 14px; margin-bottom: 18px; }
+}
+
+/* ==========================================================================
+   16. Item rows on phones: no hover, so actions sit behind a ⋯ toggle
+   ========================================================================== */
+.wcp-row-more {
+    display: none;
+}
+
+@media (max-width: 768px), (hover: none) {
+    .wcp-row-more {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-width: 36px;
+        min-height: 32px;
+        margin-left: auto;
+        padding: 0 8px;
+        border: 0;
+        border-radius: 8px;
+        background: transparent;
+        color: var(--wcp-text-muted);
+        font-size: 20px;
+        line-height: 1;
+        cursor: pointer;
+    }
+
+    .wcp-actions-open > .wcp-row-more,
+    .wcp-row-more:active {
+        background: var(--wcp-surface-muted);
+        color: var(--wcp-accent);
+    }
+
+    /* Titles wrap rather than truncate */
+    .wcp-item-row .wcp-item-title {
+        white-space: normal;
+        overflow: visible;
+        text-overflow: clip;
+        flex: 1 1 calc(100% - 120px);
+        min-width: 0;
+        overflow-wrap: anywhere;
+    }
+
+    /* The age label crowds the title on a phone; show it only when the row is expanded. */
+    .wcp-item-row:not(.wcp-actions-open) .wcp-item-created {
+        display: none;
+    }
+
+    /* Closed: keep the row clean — hide the always-on links the ≤640px rule forces visible. */
+    .wcp-item-row:not(.wcp-actions-open) .wcp-edit-link,
+    .wcp-item-row:not(.wcp-actions-open) .wcp-pin-toggle:not(:has(:checked)) {
+        display: none;
+    }
+
+    /* Open: every control, as a wrapped strip under the title. */
+    .wcp-item-row.wcp-actions-open .wcp-row-actions {
+        display: flex;
+        flex-wrap: wrap;
+        flex-basis: 100%;
+        gap: 6px;
+        margin-left: 0;
+        padding: 4px 0 2px;
+        order: 5;
+    }
+
+    .wcp-item-row.wcp-actions-open .wcp-item-view-link,
+    .wcp-item-row.wcp-actions-open .wcp-item-ai-btn,
+    .wcp-item-row.wcp-actions-open .wcp-desc-toggle,
+    .wcp-item-row.wcp-actions-open .wcp-subitem-add-btn,
+    .wcp-item-row.wcp-actions-open .wcp-item-context-btn,
+    .wcp-item-row.wcp-actions-open .wcp-item-tag-btn,
+    .wcp-item-row.wcp-actions-open .wcp-item-delete,
+    .wcp-item-row.wcp-actions-open .wcp-item-brainstorm-link,
+    .wcp-item-row.wcp-actions-open .wcp-writing-toggle,
+    .wcp-item-row.wcp-actions-open .wcp-subitems-toggle {
+        display: inline-flex;
+        align-items: center;
+        min-height: 34px;
+        padding: 0 10px;
+        font-size: 13px;
+        border-radius: 8px;
+        background: var(--wcp-surface-muted);
+        color: var(--wcp-text);
+        opacity: 1;
+        text-decoration: none;
+    }
+
+    .wcp-item-row.wcp-actions-open .wcp-pin-toggle {
+        display: inline-flex;
+        align-items: center;
+        min-height: 34px;
+        opacity: 1;
+    }
+
+    .wcp-item-row.wcp-actions-open .wcp-type-select,
+    .wcp-item-row.wcp-actions-open .wcp-priority-select,
+    .wcp-item-row.wcp-actions-open .wcp-status-select,
+    .wcp-item-row.wcp-actions-open .wcp-spec-status-select,
+    .wcp-item-row.wcp-actions-open .wcp-due-date-input {
+        display: inline-block;
+        min-height: 34px;
+        font-size: 16px; /* no iOS focus-zoom */
+        max-width: 100%;
+    }
+}

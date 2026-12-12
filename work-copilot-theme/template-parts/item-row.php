@@ -77,6 +77,7 @@ $_writing_mode = $_can_write && get_post_meta($item->ID, '_wcp_writing_mode', tr
     <input type="text" class="wcp-item-title-input" style="display:none;" value="<?php echo esc_attr($item->post_title); ?>">
     <span class="wcp-item-created" title="<?php echo esc_attr(get_the_time('j M Y', $item)); ?>"><?php echo esc_html(human_time_diff(get_post_time('U', true, $item))); ?> ago</span>
 
+    <button type="button" class="wcp-row-more" aria-expanded="false" aria-label="<?php esc_attr_e('Item actions', 'work-copilot-theme'); ?>" title="<?php esc_attr_e('Item actions', 'work-copilot-theme'); ?>">&#8943;</button>
     <span class="wcp-row-actions">
         <select class="wcp-inline-select wcp-type-select" data-item-id="<?php echo esc_attr($item->ID); ?>">
             <option value=""><?php _e('type', 'work-copilot-theme'); ?></option>
