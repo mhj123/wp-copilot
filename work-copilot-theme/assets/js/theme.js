@@ -167,6 +167,17 @@ jQuery(document).ready(function($) {
         }
     }
 
+    // ── Item rows on touch screens ───────────────────────────────────
+    // Row controls are hover-revealed on desktop; phones have no hover, so a ⋯ button
+    // toggles them (CSS shows them under .wcp-actions-open at narrow widths).
+    $(document).on('click', '.wcp-row-more', function(e) {
+        e.preventDefault();
+        var $row = $(this).closest('.wcp-item-row');
+        var open = !$row.hasClass('wcp-actions-open');
+        $row.toggleClass('wcp-actions-open', open);
+        $(this).attr('aria-expanded', open ? 'true' : 'false');
+    });
+
     // ── Landscape tab ────────────────────────────────────────────────
     // Treemap of the context taxonomy: tile area = content (square-root compressed so
     // small areas stay visible), tile colour = items modified in the last 7 days.
