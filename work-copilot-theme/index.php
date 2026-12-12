@@ -264,6 +264,9 @@ foreach ($cal_events as $ev) {
             <?php if (current_user_can('edit_posts') && post_type_exists('wcp_recap')) : ?>
             <button type="button" class="wcp-dash-tab" data-tab="recap" role="tab">Recap</button>
             <?php endif; ?>
+            <?php if (current_user_can('edit_posts')) : ?>
+            <button type="button" class="wcp-dash-tab" data-tab="landscape" role="tab">Landscape</button>
+            <?php endif; ?>
         </div>
     </div>
 
@@ -340,6 +343,13 @@ foreach ($cal_events as $ev) {
         <div id="wcp-recap-viewer" class="wcp-recap-viewer"></div>
         <h3 class="wcp-recap-list-title">Previous recaps</h3>
         <ul id="wcp-recap-list" class="wcp-recap-list"><li class="wcp-dash-empty">Loading&hellip;</li></ul>
+    </div>
+    <?php endif; ?>
+
+    <?php if (current_user_can('edit_posts')) : ?>
+    <!-- Landscape tab panel: taxonomy sized by content, coloured by last-7-day activity, plus top areas by period -->
+    <div id="wcp-dash-panel-landscape" class="wcp-dash-panel" style="display:none;">
+        <div id="wcp-landscape" class="wcp-landscape"><p class="wcp-dash-empty">Loading&hellip;</p></div>
     </div>
     <?php endif; ?>
 
