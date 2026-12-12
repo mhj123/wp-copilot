@@ -145,6 +145,7 @@ jQuery(document).ready(function($) {
     // ── Dashboard / Structure tab switching ──────────────────────────
     var structureLoaded = false;
     var recapLoaded = false;
+    var landscapeLoaded = false;
 
     function switchDashTab(tab) {
         $('.wcp-dash-tab').removeClass('active');
@@ -156,11 +157,165 @@ jQuery(document).ready(function($) {
             structureLoaded = true;
             loadStructureTree();
         }
+        if (tab === 'landscape' && wcpThemeData.isLoggedIn) {
+            // Re-render on every show: the treemap is sized from the container's width.
+            loadLandscape();
+        }
         if (tab === 'recap' && !recapLoaded && wcpThemeData.isLoggedIn) {
             recapLoaded = true;
             loadRecapList(true);
         }
     }
+
+    // ── Landscape tab ────────────────────────────────────────────────
+    // Treemap of the context taxonomy: tile area = content (square-root compressed so
+    // small areas stay visible), tile colour = items modified in the last 7 days.
+    var landscapeData = null, landscapeOptions = [], landscapeScope = 0;
+
+    function loadLandscape(force) {
+        var $box = $('#wcp-landscape');
+        if (landscapeData && !force) { renderLandscape(); return; }
+        // jQuery appends `data` with ? or & as needed (plain-permalink REST URLs already contain a ?).
+        $.ajax({
+            url: wcpThemeData.restUrl + '/landscape',
+            method: 'GET',
+            data: landscapeScope ? { term_id: landscapeScope } : {},
+            beforeSend: function(xhr) { xhr.setRequestHeader('X-WP-Nonce', wcpThemeData.nonce); }
+        }).done(function(r) {
+            landscapeData = r;
+            if (!landscapeScope) landscapeOptions = r.options || [];
+            renderLandscape();
+        }).fail(function(xhr) {
+            $box.html('<p class="wcp-dash-empty" style="color:#c0392b;"></p>').find('p').text(recapError(xhr));
+        });
+    }
+
+    // Squarified treemap (Bruls et al.): lays `nodes` (each with .w weight) into rect r.
+    function wcpTreemap(nodes, r) {
+        var out = [], total = nodes.reduce(function(a, n) { return a + n.w; }, 0);
+        if (!total || r.w <= 0 || r.h <= 0) return out;
+        var scale = (r.w * r.h) / total;
+        var items = nodes.slice().sort(function(a, b) { return b.w - a.w; }).map(function(n) { return { n: n, a: n.w * scale }; });
+        var x = r.x, y = r.y, w = r.w, h = r.h;
+
+        function worst(row, side) {
+            var s = row.reduce(function(a, i) { return a + i.a; }, 0), mx = 0, mn = Infinity;
+            row.forEach(function(i) { mx = Math.max(mx, i.a); mn = Math.min(mn, i.a); });
+            return Math.max(side * side * mx / (s * s), (s * s) / (side * side * mn));
+        }
+        function place(row) {
+            var s = row.reduce(function(a, i) { return a + i.a; }, 0), horiz = w >= h, side = horiz ? h : w, len = s / side, off = 0;
+            row.forEach(function(i) {
+                var t = i.a / len;
+                out.push({ n: i.n, x: horiz ? x : x + off, y: horiz ? y + off : y, w: horiz ? len : t, h: horiz ? t : len });
+                off += t;
+            });
+            if (horiz) { x += len; w -= len; } else { y += len; h -= len; }
+        }
+        var row = [];
+        items.forEach(function(it) {
+            var side = Math.min(w, h);
+            if (row.length && worst(row.concat([it]), side) > worst(row, side)) { place(row); row = []; }
+            row.push(it);
+        });
+        if (row.length) place(row);
+        return out;
+    }
+
+    function wcpLandscapeHeat(recent, max) {
+        if (!recent || !max) return 'var(--wcp-surface-muted, #f3efe8)';
+        var pct = 18 + Math.round(62 * Math.sqrt(recent / max));
+        return 'color-mix(in oklch, var(--wcp-accent, #c2562e) ' + pct + '%, var(--wcp-surface-muted, #f3efe8))';
+    }
+
+    function wcpNodeUrl(n) {
+        return n.ref_type === 'page' && n.ref_id ? wcpThemeData.homeUrl + '/?page_id=' + n.ref_id : '';
+    }
+
+    function renderLandscape() {
+        var d = landscapeData, $box = $('#wcp-landscape');
+        var width = Math.max(320, Math.floor($box.width()) || 900);
+        var height = width < 640 ? 420 : 560;
+        var maxRecent = 0;
+        (function walk(list) { list.forEach(function(n) { maxRecent = Math.max(maxRecent, n.recent); walk(n.children); }); })(d.tree);
+
+        var $map = $('<div class="wcp-ls-map" role="img" aria-label="Treemap of pages and headings">').css({ height: height + 'px' });
+        var HEAD = 18;
+
+        function draw(nodes, rect, depth, $parent) {
+            var live = nodes.filter(function(n) { return n.words > 0; }).map(function(n) { n.w = Math.sqrt(n.words); return n; });
+            wcpTreemap(live, rect).forEach(function(t) {
+                var n = t.n, url = wcpNodeUrl(n);
+                var $t = $(url ? '<a class="wcp-ls-tile">' : '<div class="wcp-ls-tile">').css({
+                    left: t.x + 'px', top: t.y + 'px', width: Math.max(0, t.w - 2) + 'px', height: Math.max(0, t.h - 2) + 'px',
+                    background: wcpLandscapeHeat(n.recent, maxRecent)
+                }).attr('title', n.name + ' — ' + n.items + ' items, ' + n.words.toLocaleString() + ' words, ' + n.recent + ' touched in the last 7 days');
+                if (url) $t.attr('href', url);
+                var roomy = t.w > 70 && t.h > 30;
+                if (roomy) {
+                    $('<span class="wcp-ls-label">').append($('<b>').text(n.name))
+                        .append($('<i>').text(n.items + ' items' + (n.recent ? ' · ' + n.recent + ' this week' : ''))).appendTo($t);
+                }
+                $parent.append($t);
+                var kids = n.children.filter(function(c) { return c.words > 0; });
+                if (kids.length && depth < 2 && t.w > 90 && t.h > 70) {
+                    var inner = { x: 3, y: roomy ? HEAD + 14 : 3, w: t.w - 8, h: t.h - (roomy ? HEAD + 14 : 3) - 5 };
+                    var $inner = $('<div class="wcp-ls-inner">').appendTo($t);
+                    draw(kids, inner, depth + 1, $inner);
+                }
+            });
+        }
+        draw(d.tree, { x: 0, y: 0, w: width, h: height }, 0, $map);
+
+        var $legend = $('<div class="wcp-ls-legend">')
+            .append($('<span>').text('Tile size = content (square-root scale)'))
+            .append($('<span class="wcp-ls-ramp">').append($('<i>').text('quiet')).append($('<u>')).append($('<i>').text('most active this week')))
+            .append(d.unfiled === null ? '' : $('<span>').text(d.unfiled + ' items not filed under any page'));
+
+        var $sel = $('<select id="wcp-ls-scope" class="wcp-ls-scope" aria-label="Filter by page">')
+            .append($('<option value="0">').text('All pages'));
+        landscapeOptions.forEach(function(o) {
+            $sel.append($('<option>').val(o.term_id).text('\u00a0\u00a0\u00a0'.repeat(o.depth) + (o.depth ? '\u21b3 ' : '') + o.name));
+        });
+        $sel.val(String(landscapeScope));
+        var $filter = $('<div class="wcp-ls-filter">').append($('<label for="wcp-ls-scope">').text('Page')).append($sel);
+        if (!d.tree.length) $map.append($('<p class="wcp-dash-empty">').text('No content under this page yet.'));
+
+        function topList(key, title, sub) {
+            var $c = $('<section class="wcp-ls-top">').append($('<h3>').text(title)).append($('<p class="wcp-ls-sub">').text(sub));
+            var list = d.top[key] || [];
+            if (!list.length) return $c.append($('<p class="wcp-dash-empty">').text('Nothing in this period.'));
+            var $ol = $('<ol>');
+            list.forEach(function(a) {
+                var $li = $('<li>');
+                var $name = a.ref_type === 'page' && a.ref_id ? $('<a>').attr('href', wcpThemeData.homeUrl + '/?page_id=' + a.ref_id) : $('<span>');
+                $li.append($name.text(a.name));
+                if (a.parent) $li.append($('<em>').text(' in ' + a.parent));
+                $li.append($('<span class="wcp-ls-n">').text(a.touched + (a.touched === 1 ? ' item' : ' items')));
+                $li.append($('<small>').text(a.titles.join(' · ')));
+                $ol.append($li);
+            });
+            return $c.append($ol);
+        }
+        var $tops = $('<div class="wcp-ls-tops">')
+            .append(topList('week', 'Last week', 'Past 7 days'))
+            .append(topList('month', 'Last month', 'Excluding last week'))
+            .append(topList('quarter', 'Last quarter', 'Excluding last month'));
+
+        $box.empty().append($filter, $tops, $legend, $map);
+    }
+
+    $(document).on('change', '#wcp-ls-scope', function() {
+        landscapeScope = parseInt($(this).val(), 10) || 0;
+        loadLandscape(true);
+    });
+
+    var landscapeResize;
+    $(window).on('resize', function() {
+        if (!landscapeData || !$('#wcp-dash-panel-landscape').is(':visible')) return;
+        clearTimeout(landscapeResize);
+        landscapeResize = setTimeout(renderLandscape, 150);
+    });
 
     // ── Recap tab ────────────────────────────────────────────────────
     // Recaps render inside a sandboxed iframe (scripts only, no same-origin) so the

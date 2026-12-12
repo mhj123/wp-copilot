@@ -336,6 +336,13 @@ class WCP_REST_API {
             'permission_callback' => array($this, 'check_permission'),
         ));
 
+        // Landscape: taxonomy sized by content and coloured by recent activity
+        register_rest_route($namespace, '/landscape', array(
+            'methods'             => 'GET',
+            'callback'            => array($this, 'get_landscape'),
+            'permission_callback' => array($this, 'check_permission'),
+        ));
+
         // Recaps (saved corpus snapshots)
         register_rest_route($namespace, '/recaps', array(
             array('methods' => 'GET',  'callback' => array(WCP_Recap::instance(), 'rest_list'),   'permission_callback' => array($this, 'check_permission')),
@@ -477,6 +484,211 @@ class WCP_REST_API {
         return rest_ensure_response(array(
             'success' => true,
             'tree' => $tree,
+        ));
+    }
+
+    /**
+     * Landscape view data (read-only, no AI): the context taxonomy with, per node,
+     * content volume (items, approx. words) and recent activity (items modified in
+     * the last 7 days), rolled up over descendants without double-counting items
+     * filed in several places. Also the top areas worked on in three disjoint
+     * windows: last 7 days, 8-30 days ago, 31-90 days ago.
+     * "Activity" is post_modified, so it reflects the latest edit to each item only.
+     */
+    public function get_landscape($request) {
+        global $wpdb;
+        $now = time();
+        $week = $now - 7 * DAY_IN_SECONDS;
+
+        $contexts = WCP_Taxonomy_Sync::get_all_contexts();
+        $term_ids = array();
+        foreach ($contexts as $t) {
+            $term_ids[(int) $t->term_id] = $t;
+        }
+
+        // One query for items; word count is approximated from length (avoids loading content).
+        $items = array();
+        $rows = $wpdb->get_results(
+            "SELECT ID, post_title, post_modified_gmt, CHAR_LENGTH(post_content) AS len FROM {$wpdb->posts}
+             WHERE post_type = 'post' AND post_status = 'publish'"
+        );
+        foreach ($rows as $r) {
+            $items[(int) $r->ID] = array(
+                'title' => html_entity_decode($r->post_title),
+                'ts'    => strtotime($r->post_modified_gmt . ' UTC'),
+                'words' => max(20, (int) round($r->len / 6)),
+            );
+        }
+
+        // Direct term -> item ids.
+        $direct = array();
+        $rels = $wpdb->get_results(
+            "SELECT tr.object_id, tt.term_id FROM {$wpdb->term_relationships} tr
+             JOIN {$wpdb->term_taxonomy} tt ON tt.term_taxonomy_id = tr.term_taxonomy_id
+             WHERE tt.taxonomy = 'wcp_context'"
+        );
+        foreach ($rels as $r) {
+            if (isset($items[(int) $r->object_id]) && isset($term_ids[(int) $r->term_id])) {
+                $direct[(int) $r->term_id][(int) $r->object_id] = true;
+            }
+        }
+
+        // Optional page/subpage filter: restrict to a term and its descendants.
+        $scope_id = (int) $request->get_param('term_id');
+        $in_scope = null;
+        if ($scope_id && isset($term_ids[$scope_id])) {
+            $in_scope = array($scope_id => true);
+            do {
+                $added = false;
+                foreach ($term_ids as $tid => $t) {
+                    if (!isset($in_scope[$tid]) && isset($in_scope[(int) $t->parent])) {
+                        $in_scope[$tid] = true;
+                        $added = true;
+                    }
+                }
+            } while ($added);
+        }
+
+        $filed = array();
+        foreach ($direct as $ids) {
+            $filed += $ids;
+        }
+
+        $windows = array(
+            'week'    => array($now - 7 * DAY_IN_SECONDS,  PHP_INT_MAX),
+            'month'   => array($now - 30 * DAY_IN_SECONDS, $now - 7 * DAY_IN_SECONDS),
+            'quarter' => array($now - 90 * DAY_IN_SECONDS, $now - 30 * DAY_IN_SECONDS),
+        );
+        $top = array('week' => array(), 'month' => array(), 'quarter' => array());
+
+        // Top areas: rank by items directly filed in the area and touched within each window.
+        foreach ($direct as $tid => $ids) {
+            if ($in_scope !== null && !isset($in_scope[$tid])) {
+                continue;
+            }
+            foreach ($windows as $key => $range) {
+                $hit = array();
+                foreach (array_keys($ids) as $iid) {
+                    if ($items[$iid]['ts'] >= $range[0] && $items[$iid]['ts'] < $range[1]) {
+                        $hit[] = $iid;
+                    }
+                }
+                if (!$hit) {
+                    continue;
+                }
+                usort($hit, function ($a, $b) use ($items) { return $items[$b]['ts'] <=> $items[$a]['ts']; });
+                $t = $term_ids[$tid];
+                $parent = $t->parent && isset($term_ids[(int) $t->parent]) ? html_entity_decode($term_ids[(int) $t->parent]->name) : '';
+                $top[$key][] = array(
+                    'term_id' => $tid,
+                    'name'    => html_entity_decode($t->name),
+                    'parent'  => $parent,
+                    'ref_type' => get_term_meta($tid, 'wcp_ref_type', true),
+                    'ref_id'  => (int) get_term_meta($tid, 'wcp_ref_id', true),
+                    'touched' => count($hit),
+                    'latest'  => $items[$hit[0]]['ts'],
+                    'titles'  => array_map(function ($i) use ($items) { return $items[$i]['title']; }, array_slice($hit, 0, 3)),
+                );
+            }
+        }
+        foreach ($top as $key => $list) {
+            usort($list, function ($a, $b) { return $b['touched'] <=> $a['touched'] ?: $b['latest'] <=> $a['latest']; });
+            $top[$key] = array_slice($list, 0, 5);
+        }
+
+        // Tree with rolled-up stats (item-id sets so multi-filed items count once per subtree).
+        $build = function ($parent_id) use (&$build, $contexts, $direct, $items, $week) {
+            $nodes = array();
+            $all = array();
+            foreach ($contexts as $t) {
+                if ((int) $t->parent !== $parent_id) {
+                    continue;
+                }
+                $tid = (int) $t->term_id;
+                list($children, $child_ids) = $build($tid);
+                $ids = $child_ids + (isset($direct[$tid]) ? $direct[$tid] : array());
+                $own_words = 0; $own_recent = 0;
+                foreach (array_keys(isset($direct[$tid]) ? $direct[$tid] : array()) as $iid) {
+                    $own_words += $items[$iid]['words'];
+                    if ($items[$iid]['ts'] >= $week) {
+                        $own_recent++;
+                    }
+                }
+                $words = 0; $recent = 0;
+                foreach (array_keys($ids) as $iid) {
+                    $words += $items[$iid]['words'];
+                    if ($items[$iid]['ts'] >= $week) {
+                        $recent++;
+                    }
+                }
+                $nodes[] = array(
+                    'term_id'  => $tid,
+                    'name'     => html_entity_decode($t->name),
+                    'ref_type' => get_term_meta($tid, 'wcp_ref_type', true),
+                    'ref_id'   => (int) get_term_meta($tid, 'wcp_ref_id', true),
+                    'items'    => count($ids),
+                    'words'    => $words,
+                    'recent'   => $recent,
+                    'own'      => isset($direct[$tid]) ? count($direct[$tid]) : 0,
+                    'own_words'  => $own_words,
+                    'own_recent' => $own_recent,
+                    'children' => $children,
+                );
+                $all += $ids;
+            }
+            return array($nodes, $all);
+        };
+        list($tree) = $build(0);
+        // Root level holds pages only; orphaned heading terms sit at parent 0 too.
+        $tree = array_values(array_filter($tree, function ($n) { return $n['ref_type'] === 'page'; }));
+
+        // Page picker options (pages only, depth-indented), always from the full tree.
+        $options = array();
+        $walk = function ($nodes, $depth) use (&$walk, &$options) {
+            foreach ($nodes as $n) {
+                if ($n['ref_type'] === 'page') {
+                    $options[] = array('term_id' => $n['term_id'], 'name' => $n['name'], 'depth' => $depth);
+                    $walk($n['children'], $depth + 1);
+                }
+            }
+        };
+        $walk($tree, 0);
+
+        // Scoped view: show the chosen node's children, plus a tile for items filed directly on it.
+        $scope_name = '';
+        if ($in_scope !== null) {
+            $find = function ($nodes) use (&$find, $scope_id) {
+                foreach ($nodes as $n) {
+                    if ($n['term_id'] === $scope_id) {
+                        return $n;
+                    }
+                    if ($hit = $find($n['children'])) {
+                        return $hit;
+                    }
+                }
+                return null;
+            };
+            $node = $find($tree);
+            if ($node) {
+                $scope_name = $node['name'];
+                $tree = $node['children'];
+                if ($node['own'] > 0) {
+                    $tree[] = array(
+                        'term_id' => $node['term_id'], 'name' => 'On ' . $node['name'] . ' itself', 'ref_type' => $node['ref_type'],
+                        'ref_id' => $node['ref_id'], 'items' => $node['own'], 'words' => $node['own_words'],
+                        'recent' => $node['own_recent'], 'own' => $node['own'], 'children' => array(),
+                    );
+                }
+            }
+        }
+
+        return rest_ensure_response(array(
+            'success' => true,
+            'tree'    => $tree,
+            'options' => $options,
+            'scope'   => $scope_name,
+            'top'     => $top,
+            'unfiled' => $in_scope === null ? count(array_diff_key($items, $filed)) : null,
         ));
     }
 
