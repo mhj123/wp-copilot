@@ -35,7 +35,11 @@ jQuery(function ($) {
         if (!supported) { onDone(null, 'Recording isn’t supported in this browser (it also needs HTTPS).'); return; }
         navigator.mediaDevices.getUserMedia({ audio: true }).then(function (stream) {
             var mime = pickMime(), chunks = [], t0 = Date.now();
-            var mr = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+            // 32 kbps is plenty for speech and keeps the upload small (phones default to ~128 kbps,
+            // which can exceed server body-size limits on longer notes).
+            var opts = { audioBitsPerSecond: 32000 };
+            if (mime) opts.mimeType = mime;
+            var mr = new MediaRecorder(stream, opts);
             var timer = setInterval(function () {
                 var ms = Date.now() - t0;
                 onTick(ms);
@@ -68,7 +72,11 @@ jQuery(function ($) {
     }
 
     function errText(xhr) {
-        return (xhr && xhr.responseJSON && xhr.responseJSON.message) || 'Transcription failed — try again.';
+        if (xhr && xhr.responseJSON && xhr.responseJSON.message) return xhr.responseJSON.message;
+        var st = xhr ? xhr.status : 0;
+        if (st === 413) return 'Recording was too large for the server (HTTP 413). Try a shorter note.';
+        if (st === 0) return 'Upload failed — no response (network dropped or blocked). Try again.';
+        return 'Transcription failed (HTTP ' + st + (xhr.statusText ? ' ' + xhr.statusText : '') + ').';
     }
 
     // ---- Inline mic buttons: append transcript to a textarea ----
