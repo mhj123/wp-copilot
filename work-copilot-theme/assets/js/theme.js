@@ -253,6 +253,7 @@ jQuery(document).ready(function($) {
         $dump.append($('<textarea id="wcp-td-notes" rows="9" placeholder="Ideas, worries, things to remember, rough plan for the day…">').val(plan.notes));
         $dump.append($('<div class="wcp-td-actions">')
             .append($('<button type="button" class="wcp-btn" id="wcp-td-surface">').text('Find related items'))
+            .append(wcpThemeData.voiceEnabled ? $('<button type="button" class="wcp-btn wcp-voice-btn" data-target="#wcp-td-notes">').text('🎙 Dictate') : '')
             .append($('<span class="wcp-td-hint">').text('Matches what you wrote to your notes and learnings')));
         $dump.append($('<div id="wcp-td-surfaced">'));
         $top.append($dump);
