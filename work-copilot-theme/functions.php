@@ -160,6 +160,14 @@ function wcp_theme_scripts() {
         'voiceEnabled' => is_user_logged_in() && class_exists('WCP_Voice') && WCP_Voice::is_available() && current_user_can('edit_posts'),
     );
 
+    // Voice capture on a page: save the recording into that page's context.
+    if (is_page() && class_exists('WCP_Taxonomy_Sync')) {
+        $voice_term = WCP_Taxonomy_Sync::instance()->get_term_for_ref('page', get_queried_object_id());
+        if ($voice_term && !is_wp_error($voice_term)) {
+            $theme_data['voiceContext'] = array('termId' => (int) $voice_term->term_id, 'name' => html_entity_decode(get_the_title(get_queried_object_id())));
+        }
+    }
+
     // The whole page list, for instant client-side filtering in the quick-jump
     // palette — a few KB for ~70 pages, which beats a round trip per keystroke.
     if (is_user_logged_in()) {
