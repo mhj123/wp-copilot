@@ -104,6 +104,7 @@ jQuery(function ($) {
             '<button type="button" class="wcp-btn wcp-voice-discard">Discard</button>' +
             '<button type="button" class="wcp-btn wcp-btn-primary wcp-voice-save" disabled>Save as item</button>' +
           '</div>' +
+          '<div class="wcp-voice-dest"></div>' +
           '<div class="wcp-voice-msg" role="status"></div>' +
         '</div>');
     $('body').append($fab, $sheet);
@@ -111,6 +112,9 @@ jQuery(function ($) {
     var $state = $sheet.find('.wcp-voice-state'), $text = $sheet.find('.wcp-voice-text'),
         $save = $sheet.find('.wcp-voice-save'), $msg = $sheet.find('.wcp-voice-msg'),
         $toggle = $sheet.find('.wcp-voice-toggle');
+
+    var ctx = wcpThemeData.voiceContext || null;
+    $sheet.find('.wcp-voice-dest').text(ctx ? 'Saves to: ' + ctx.name : 'Saves unfiled (no page)');
 
     function reset() {
         $text.val(''); $msg.empty(); $state.text(''); $save.prop('disabled', true);
@@ -157,7 +161,7 @@ jQuery(function ($) {
         $save.prop('disabled', true).text('Saving…');
         $.ajax({
             url: wcpThemeData.restUrl + '/items/create', method: 'POST', contentType: 'application/json',
-            data: JSON.stringify({ title: p.title, content: p.content, item_type: $sheet.find('.wcp-voice-type').val(), tags: ['voice'] }),
+            data: JSON.stringify({ title: p.title, content: p.content, item_type: $sheet.find('.wcp-voice-type').val(), tags: ['voice'], contexts: ctx ? [ctx.termId] : [] }),
             beforeSend: function (xhr) { xhr.setRequestHeader('X-WP-Nonce', wcpThemeData.nonce); }
         }).done(function (r) {
             if (r && r.success) {
