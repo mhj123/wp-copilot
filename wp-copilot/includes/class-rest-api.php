@@ -344,6 +344,9 @@ class WCP_REST_API {
         register_rest_route($namespace, '/today/plan', array(
             array('methods' => 'POST', 'callback' => array($today, 'rest_save'), 'permission_callback' => array($this, 'check_permission')),
         ));
+        register_rest_route($namespace, '/voice/transcribe', array(
+            array('methods' => 'POST', 'callback' => array(WCP_Voice::instance(), 'rest_transcribe'), 'permission_callback' => array($this, 'check_permission')),
+        ));
         register_rest_route($namespace, '/today/lookup', array(
             array('methods' => 'GET',  'callback' => array($today, 'rest_lookup'), 'permission_callback' => array($this, 'check_permission')),
         ));

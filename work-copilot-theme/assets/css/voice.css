@@ -1,0 +1,30 @@
+/* Voice capture: floating mic + capture sheet. Uses theme tokens with fallbacks. */
+.wcp-voice-fab {
+    position: fixed; right: 16px; bottom: 16px; z-index: 9990;
+    width: 52px; height: 52px; border-radius: 50%; border: 0; cursor: pointer;
+    background: var(--wcp-accent, #c15f3c); color: #fff; font-size: 22px; line-height: 1;
+    box-shadow: 0 4px 14px rgba(0,0,0,.25);
+}
+/* Sit above the AI widget launcher (bottom-right) when both are present. */
+body:has(.wcp-ai-widget:not(.wcp-ai-widget--embedded)) .wcp-voice-fab { bottom: 92px; right: 24px; }
+body:has(.wcp-ai-widget:not(.wcp-ai-widget--embedded)) .wcp-voice-sheet { bottom: 152px; }
+.wcp-voice-sheet {
+    position: fixed; right: 16px; bottom: 76px; z-index: 9991; width: min(380px, calc(100vw - 32px));
+    background: var(--wcp-surface, #fff); color: var(--wcp-text, #222);
+    border: 1px solid var(--wcp-border, #ddd); border-radius: 12px; padding: 12px;
+    box-shadow: 0 10px 30px rgba(0,0,0,.25); display: flex; flex-direction: column; gap: 10px;
+}
+.wcp-voice-sheet[hidden] { display: none; }
+.wcp-voice-head { display: flex; justify-content: space-between; align-items: center; }
+.wcp-voice-close { background: none; border: 0; font-size: 22px; cursor: pointer; color: inherit; min-width: 36px; min-height: 36px; }
+.wcp-voice-rec { display: flex; align-items: center; gap: 10px; }
+.wcp-voice-state { font-variant-numeric: tabular-nums; color: var(--wcp-text-muted, #777); font-size: 13px; }
+.wcp-voice-toggle.is-recording, .wcp-voice-btn.is-recording { background: #b3261e; color: #fff; border-color: #b3261e; }
+.wcp-voice-text { width: 100%; box-sizing: border-box; font-size: 16px; min-height: 120px; resize: vertical; }
+.wcp-voice-foot { display: flex; gap: 8px; align-items: center; justify-content: flex-end; flex-wrap: wrap; }
+.wcp-voice-foot select { font-size: 16px; margin-right: auto; }
+.wcp-voice-msg { font-size: 13px; min-height: 1em; }
+.wcp-voice-sheet .wcp-btn { min-height: 40px; }
+@media (max-width: 768px) {
+    .wcp-voice-sheet { left: 8px; right: 8px; width: auto; bottom: calc(76px + env(safe-area-inset-bottom)); }
+}

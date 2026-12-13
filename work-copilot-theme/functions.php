@@ -132,6 +132,12 @@ function wcp_theme_scripts() {
         wp_enqueue_script('wcp-story-map', get_template_directory_uri() . '/assets/js/story-map.js', array('wcp-theme-js', 'sortablejs'), filemtime(get_template_directory() . '/assets/js/story-map.js'), true);
     }
 
+    // Voice capture (floating mic + capture sheet); only for users who can use it.
+    if (is_user_logged_in() && class_exists('WCP_Voice') && WCP_Voice::is_available() && current_user_can('edit_posts')) {
+        wp_enqueue_style('wcp-voice', get_template_directory_uri() . '/assets/css/voice.css', array(), filemtime(get_template_directory() . '/assets/css/voice.css'));
+        wp_enqueue_script('wcp-voice', get_template_directory_uri() . '/assets/js/voice.js', array('wcp-theme-js'), filemtime(get_template_directory() . '/assets/js/voice.js'), true);
+    }
+
     // PptxGenJS (slideshow "Export .pptx"): ~470KB, so it is NOT enqueued — slideshow.js
     // loads it on demand from this URL the first time the user exports. MIT licensed,
     // see assets/js/vendor/pptxgenjs.LICENSE.txt.
@@ -150,6 +156,8 @@ function wcp_theme_scripts() {
         // Brainstorm "Link related items" writes wcp-graph edges, so it needs that plugin.
         'graphEnabled' => class_exists('WCPG_Graph_Repository'),
         'graphRestUrl' => rest_url('wcp-graph/v1'),
+        // Voice capture needs the plugin's transcribe endpoint + an OpenAI key.
+        'voiceEnabled' => is_user_logged_in() && class_exists('WCP_Voice') && WCP_Voice::is_available() && current_user_can('edit_posts'),
     );
 
     // The whole page list, for instant client-side filtering in the quick-jump
