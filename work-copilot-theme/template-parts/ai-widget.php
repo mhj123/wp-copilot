@@ -172,6 +172,7 @@ if (empty($saved_prompts)) {
                 <button type="button" class="wcp-ai-action-chip wcp-ai-action-chip--canned" data-action="weekly_summary" data-prompt="Summarise what happened in the last week."><?php _e('What happened this week', 'work-copilot'); ?></button>
                 <?php else : ?>
                 <button type="button" class="wcp-ai-action-chip wcp-ai-action-chip--onboard" data-action="onboard"><?php _e('Onboard', 'work-copilot'); ?></button>
+                <button type="button" class="wcp-ai-action-chip" data-action="automode" title="<?php esc_attr_e('The assistant plans, then chains read/propose steps. You approve the plan first.', 'work-copilot'); ?>"><?php _e('Automode', 'work-copilot'); ?></button>
                 <button type="button" class="wcp-ai-action-chip" data-action="web_search"><?php _e('Web search', 'work-copilot'); ?></button>
                 <button type="button" class="wcp-ai-action-chip" data-action="generate_items"><?php _e('Generate items', 'work-copilot'); ?></button>
                 <button type="button" class="wcp-ai-action-chip" data-action="generate_structure"><?php _e('Generate structure', 'work-copilot'); ?></button>
@@ -218,6 +219,7 @@ if (empty($saved_prompts)) {
                     <div class="wcp-ai-mode-seg" role="group" aria-label="<?php esc_attr_e('Mode', 'work-copilot'); ?>">
                         <button type="button" class="wcp-ai-action-chip" data-action="chat_qa"><?php _e('Ask anything', 'work-copilot'); ?></button>
                         <button type="button" class="wcp-ai-action-chip" data-action="web_search"><?php _e('Web search', 'work-copilot'); ?></button>
+                        <button type="button" class="wcp-ai-action-chip" data-action="automode" title="<?php esc_attr_e('The assistant plans, then chains read/propose steps. You approve the plan first.', 'work-copilot'); ?>"><?php _e('Automode', 'work-copilot'); ?></button>
                     </div>
                     <?php endif; ?>
 
@@ -234,6 +236,7 @@ if (empty($saved_prompts)) {
                         <?php if (!$item_mode) : ?>
                         <option value="corpus"<?php selected($embedded); ?>><?php _e('Entire Corpus (RAG)', 'work-copilot'); ?></option>
                         <option value="select"><?php _e('Select Pages...', 'work-copilot'); ?></option>
+                        <option value="auto"><?php _e('Let assistant choose', 'work-copilot'); ?></option>
                         <?php endif; ?>
                     </select>
                 </div>

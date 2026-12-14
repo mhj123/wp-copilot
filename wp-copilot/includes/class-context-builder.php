@@ -130,7 +130,11 @@ class WCP_Context_Builder {
      *   - limits: array - Character limits (max_chars_per_item, max_chars_page_summary)
      * @return array Context data structure
      */
+    /** Per-call record of how many items each page really has vs how many were loaded (see get_page_items). */
+    private $item_totals = array();
+
     public function build_context_by_mode($page_id, $context_mode = 'page', $options = array()) {
+        $this->item_totals = array();
         $defaults = array(
             'selected_pages' => array(),
             'query' => '',
@@ -284,6 +288,9 @@ class WCP_Context_Builder {
                 }
                 break;
         }
+
+        // So the model knows when its item list is only a sample of a larger set.
+        $context['item_totals'] = array_values($this->item_totals);
 
         return $context;
     }
@@ -456,6 +463,26 @@ class WCP_Context_Builder {
                 'date' => $post->post_date,
             );
         }
+
+        // Record the REAL size of the set (the list above is capped at $limit and sorted newest-first),
+        // so the prompt can say "N of TOTAL" instead of letting the model assume it saw everything.
+        $total = count($items);
+        if ($total >= $limit) {
+            $q = new WP_Query(array(
+                'post_type'      => 'post',
+                'post_status'    => 'publish',
+                'posts_per_page' => 1,
+                'fields'         => 'ids',
+                'tax_query'      => array(array('taxonomy' => 'wcp_context', 'field' => 'term_id', 'terms' => $term_ids)),
+            ));
+            $total = max($total, (int) $q->found_posts);
+        }
+        $this->item_totals[(int) $page_id] = array(
+            'page_id' => (int) $page_id,
+            'title'   => html_entity_decode(get_the_title($page_id)),
+            'total'   => $total,
+            'shown'   => count($items),
+        );
 
         return $items;
     }
@@ -756,6 +783,21 @@ class WCP_Context_Builder {
         // Add recent items
         if (!empty($context_data['items'])) {
             $prompt .= "## Recent Items:\n\n";
+
+            // Tell the model how many items each page really holds and how many it was given.
+            if (!empty($context_data['item_totals']) && is_array($context_data['item_totals'])) {
+                foreach ($context_data['item_totals'] as $t) {
+                    $line = "Page “{$t['title']}” (including its subpages and headings) has {$t['total']} item(s) in total";
+                    if ($t['shown'] < $t['total']) {
+                        $line .= "; only the {$t['shown']} most recently created are listed below, newest first. This is a SAMPLE, not the complete set — "
+                               . "never describe it as all of the page's items, and say so if the answer would need the rest.";
+                    } else {
+                        $line .= '; all are listed below.';
+                    }
+                    $prompt .= $line . "\n";
+                }
+                $prompt .= "\n";
+            }
 
             foreach ($context_data['items'] as $item) {
                 $content = wp_strip_all_tags($item['content']);
