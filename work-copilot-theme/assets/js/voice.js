@@ -76,7 +76,8 @@ jQuery(function ($) {
         var st = xhr ? xhr.status : 0;
         if (st === 413) return 'Recording was too large for the server (HTTP 413). Try a shorter note.';
         if (st === 0) return 'Upload failed — no response (network dropped or blocked). Try again.';
-        return 'Transcription failed (HTTP ' + st + (xhr.statusText ? ' ' + xhr.statusText : '') + ').';
+        var snip = String((xhr && xhr.responseText) || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 160);
+        return 'Transcription failed (HTTP ' + st + (xhr.statusText ? ' ' + xhr.statusText : '') + ')' + (snip ? ': ' + snip : '.');
     }
 
     // ---- Inline mic buttons: append transcript to a textarea ----

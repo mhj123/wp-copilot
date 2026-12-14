@@ -33,6 +33,23 @@ class WCP_Voice {
 
     /** POST /voice/transcribe — multipart field "audio". Returns {success, text}. */
     public function rest_transcribe($request) {
+        // Swallow any stray PHP warning/notice output so it can't corrupt the JSON reply
+        // (a broken body shows up on the client as an opaque "HTTP 502").
+        ob_start();
+        try {
+            $result = $this->transcribe($request);
+        } catch (\Throwable $e) {
+            error_log('[wcp voice] exception: ' . $e->getMessage());
+            $result = new WP_Error('wcp_voice_exception', 'Server error while transcribing: ' . $e->getMessage(), array('status' => 500));
+        }
+        $stray = ob_get_clean();
+        if ($stray !== '' && $stray !== false) {
+            error_log('[wcp voice] suppressed output: ' . substr(trim($stray), 0, 500));
+        }
+        return $result;
+    }
+
+    private function transcribe($request) {
         $key = get_option('wcp_openai_api_key', '');
         if (!$key) {
             return new WP_Error('wcp_voice_not_configured', 'Voice capture needs an OpenAI API key (Settings → Work Copilot).', array('status' => 400));
@@ -89,13 +106,15 @@ class WCP_Voice {
             'body' => $body,
         ));
         if (is_wp_error($response)) {
-            return new WP_Error('wcp_voice_failed', 'Could not reach the transcription service.', array('status' => 502));
+            error_log('[wcp voice] http error: ' . $response->get_error_message());
+            return new WP_Error('wcp_voice_failed', 'Could not reach the transcription service: ' . $response->get_error_message(), array('status' => 502));
         }
         $code = wp_remote_retrieve_response_code($response);
         $data = json_decode(wp_remote_retrieve_body($response), true);
         if ($code !== 200 || !is_array($data) || !isset($data['text'])) {
-            $msg = $data['error']['message'] ?? 'Transcription failed.';
-            return new WP_Error('wcp_voice_failed', sanitize_text_field($msg), array('status' => 502));
+            $msg = $data['error']['message'] ?? ('Transcription service returned HTTP ' . $code . '.');
+            error_log(sprintf('[wcp voice] upstream %d (%d bytes, %s): %s', $code, (int) $file['size'], $mime, substr(wp_remote_retrieve_body($response), 0, 300)));
+            return new WP_Error('wcp_voice_failed', sprintf('%s (service HTTP %d; %d KB, %s)', sanitize_text_field($msg), $code, round($file['size'] / 1024), $mime ?: 'unknown type'), array('status' => 502));
         }
 
         $text = trim(sanitize_textarea_field((string) $data['text']));
