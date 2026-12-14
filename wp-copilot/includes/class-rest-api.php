@@ -344,6 +344,12 @@ class WCP_REST_API {
         register_rest_route($namespace, '/today/plan', array(
             array('methods' => 'POST', 'callback' => array($today, 'rest_save'), 'permission_callback' => array($this, 'check_permission')),
         ));
+        // Automode agent: plan (no side effects) → step (one tool per request) → cancel. See class-ai-auto.php.
+        foreach (array('plan', 'step', 'cancel') as $auto_route) {
+            register_rest_route($namespace, '/ai/auto/' . $auto_route, array(
+                array('methods' => 'POST', 'callback' => function ($request) use ($auto_route) { return $this->auto_endpoint($auto_route, $request); }, 'permission_callback' => array($this, 'check_permission')),
+            ));
+        }
         register_rest_route($namespace, '/voice/transcribe', array(
             array('methods' => 'POST', 'callback' => array(WCP_Voice::instance(), 'rest_transcribe'), 'permission_callback' => array($this, 'check_permission')),
         ));
@@ -1320,6 +1326,36 @@ class WCP_REST_API {
         // Apply per-request model/thinking overrides (human-selected in the widget)
         $ai_client->set_overrides( $model_override, $thinking_budget );
 
+        // "Let assistant choose": resolve the model-picked pages ONCE here so every
+        // context-using action gets plain `select` mode. The picker only chooses what
+        // to READ (ids validated against a bounded outline); what loaded is reported
+        // back in result.metadata.context_loaded so the user can see it.
+        $context_loaded = null;
+        if ($context_mode === 'auto') {
+            $uses_context = array('chat', 'chat_qa', 'generate', 'generate-single', 'generate_items', 'generate_headings', 'generate_structure',
+                'generate_pages', 'edit_items', 'iterate_items', 'spot_gaps', 'brainstorm_subitems', 'find_related_items', 'rewrite_content', 'append_content');
+            if (in_array($action_type, $uses_context, true) || $action_type === 'auto') {
+                $picked = WCP_AI_Context_Picker::choose($prompt, $page_id);
+                if (is_wp_error($picked)) {
+                    $context_mode   = $page_id ? 'page' : 'corpus';
+                    $context_loaded = array('fallback' => true, 'message' => $picked->get_error_message());
+                } else {
+                    $context_mode   = 'select';
+                    $selected_pages = $picked['selected_pages'];
+                    $context_loaded = array(
+                        'fallback'          => false,
+                        'pages'             => $picked['loaded'],
+                        'reason'            => $picked['reason'],
+                        'dropped'           => $picked['dropped'],
+                        'outline_total'     => $picked['outline_total'],
+                        'outline_truncated' => $picked['outline_truncated'],
+                    );
+                }
+            } else {
+                $context_mode = $page_id ? 'page' : 'corpus';
+            }
+        }
+
         // Execute action
         $ai_actions = WCP_AI_Actions::instance();
         $result = null;
@@ -1522,10 +1558,47 @@ class WCP_REST_API {
             ));
         }
 
+        if ($context_loaded !== null && is_array($result)) {
+            $result['metadata'] = array_merge(isset($result['metadata']) && is_array($result['metadata']) ? $result['metadata'] : array(), array('context_loaded' => $context_loaded));
+        }
+
         return rest_ensure_response(array(
             'success' => true,
             'result' => $result,
         ));
+    }
+
+    /**
+     * Automode endpoints (plan / step / cancel). Same AI gates and per-request
+     * model/thinking overrides as execute_action().
+     */
+    private function auto_endpoint($which, $request) {
+        if (!get_option('wcp_ai_enabled', false)) {
+            return new WP_Error('wcp_ai_disabled', 'AI features are not enabled', array('status' => 400));
+        }
+        $client = WCP_AI_Client::instance();
+        if (!$client->is_configured()) {
+            return new WP_Error('wcp_ai_unconfigured', 'AI is not configured', array('status' => 400));
+        }
+        $client->set_overrides($request->get_param('model') ?: null, max(0, (int) ($request->get_param('thinking_budget') ?? 0)));
+        $auto = WCP_AI_Auto::instance();
+
+        if ($which === 'plan') {
+            $conversation_id = $request->get_param('conversation_id');
+            if ($conversation_id && !WCP_Conversations_Manager::instance()->user_can_access($conversation_id)) {
+                return new WP_Error('forbidden', 'Permission denied', array('status' => 403));
+            }
+            $result = $auto->plan($request->get_param('prompt'), (int) $request->get_param('page_id'), $conversation_id);
+        } elseif ($which === 'step') {
+            $override = $request->get_param('plan_override');
+            $result = $auto->step((string) $request->get_param('run_id'), is_array($override) ? $override : null);
+        } else {
+            $result = $auto->cancel((string) $request->get_param('run_id'));
+        }
+        if (is_wp_error($result)) {
+            return $result;
+        }
+        return rest_ensure_response(array('success' => true, 'result' => $result));
     }
 
     /**

@@ -283,6 +283,17 @@
                 }
             });
 
+            // Automode plan card / progress card
+            $(document).on('click', '.wcp-ai-auto-run', (e) => { this.startAutoRun($(e.currentTarget).closest('.wcp-ai-auto-card')); });
+            $(document).on('click', '.wcp-ai-auto-cancel-plan', (e) => { $(e.currentTarget).closest('.wcp-ai-auto-card').remove(); });
+            $(document).on('click', '.wcp-ai-auto-stop', (e) => {
+                if (this.autoRun) {
+                    this.autoRun.stopped = true;
+                    $(e.currentTarget).prop('disabled', true);
+                    this.autoRun.$prog.find('.wcp-ai-auto-status').text(' Stopping after this step…');
+                }
+            });
+
             // Save-as-mission offer — rendered dynamically after onboard
             $(document).on('click', '.wcp-ai-save-mission-btn', () => {
                 this.saveSuggestedMission();
@@ -966,6 +977,14 @@
                 return;
             }
 
+            // Automode — plan first (no side effects), the user approves, then steps run.
+            if (this.currentAction === 'automode') {
+                this.currentAction = 'chat';
+                $('.wcp-ai-action-chip').removeClass('active');
+                this.runAutoPlan(prompt);
+                return;
+            }
+
             // Find references — derive the Exa query from the typed
             // instruction first and let the user review/edit it before any
             // search actually runs, rather than searching immediately.
@@ -1389,7 +1408,27 @@
         /**
          * Handle action result
          */
+        // "Let assistant choose": tell the user exactly which pages the assistant loaded
+        // (and what it couldn't), so its context choice is never invisible.
+        showContextLoaded: function(cl) {
+            if (!cl) return;
+            let text;
+            if (cl.fallback) {
+                text = 'Couldn’t choose pages automatically (' + (cl.message || 'unknown reason') + ') — used the default context instead.';
+            } else {
+                const titles = (cl.pages || []).map(function(p) { return p.title; });
+                text = 'Context chosen by the assistant: ' + (titles.length ? titles.join(', ') : 'no pages') + '.';
+                if (cl.reason) text += ' Why: ' + cl.reason;
+                if (cl.dropped) text += ' (' + cl.dropped + ' suggested page' + (cl.dropped === 1 ? '' : 's') + ' skipped: invalid or over the ' + 8 + '-page limit.)';
+                if (cl.outline_truncated) text += ' The page outline was cut off at ' + cl.outline_total + ' pages, so some pages weren’t considered.';
+            }
+            this.appendMessage('system', text);
+        },
+
         handleActionResult: function(result) {
+            if (result && result.metadata && result.metadata.context_loaded) {
+                this.showContextLoaded(result.metadata.context_loaded);
+            }
             if (result.outcome === 'onboard') {
                 let message = result.message || '';
                 // Safety net: PHP JSON parsing can fail if the AI embeds actual newlines
@@ -1833,6 +1872,12 @@
                         const updatedCount = response.updated_posts ? response.updated_posts.length : 0;
                         this.appendMessage('system', response.message || 'Done.');
 
+                        // Automode can produce several approval batches; show the next one.
+                        if (this.autoBatchQueue && this.autoBatchQueue.length) {
+                            this.showNextAutoBatch();
+                            return;
+                        }
+
                         // Optionally reload page to show new/updated items
                         const totalCount = createdCount + updatedCount;
                         if (totalCount > 0) {
@@ -1884,6 +1929,9 @@
                         this.currentProposals = [];
                         this.currentBatchId = null;
                         this.appendMessage('system', 'All proposals dismissed.');
+                        if (this.autoBatchQueue && this.autoBatchQueue.length) {
+                            this.showNextAutoBatch();
+                        }
                     } else {
                         this.showError(response.message || 'Failed to dismiss proposals');
                     }
@@ -1892,6 +1940,148 @@
                     this.showError('Connection error: ' + xhr.statusText);
                 }
             });
+        },
+
+        /**
+         * Automode (plan → approve → step loop → honest report).
+         * The server drives nothing on its own: the browser asks for one step at a
+         * time, so progress is live and Stop works between steps. Every write the
+         * agent makes is only a proposal, shown in the normal approval panel.
+         */
+        autoBatchQueue: [],
+        autoRun: null,
+
+        autoAjax: function(path, data) {
+            return $.ajax({
+                url: wcpAiWidgetData.restUrl + '/ai/auto/' + path,
+                method: 'POST',
+                beforeSend: (xhr) => { xhr.setRequestHeader('X-WP-Nonce', wcpAiWidgetData.nonce); },
+                data: Object.assign({ model: this.selectedModel, thinking_budget: this.thinkingBudget }, data)
+            });
+        },
+
+        autoErrorText: function(xhr) {
+            return (xhr && xhr.responseJSON && xhr.responseJSON.message) || ('Request failed (HTTP ' + (xhr ? xhr.status : 0) + ')');
+        },
+
+        runAutoPlan: function(prompt) {
+            this.showLoading(true, 'Drafting a plan…');
+            this.autoAjax('plan', {
+                prompt: prompt,
+                page_id: wcpAiWidgetData.pageId,
+                conversation_id: this.conversationId
+            }).done((resp) => {
+                this.showLoading(false);
+                $('.wcp-ai-send-btn').prop('disabled', false);
+                if (!resp || !resp.success) { this.showError((resp && resp.message) || 'Could not draft a plan.'); return; }
+                this.renderAutoPlan(resp.result);
+            }).fail((xhr) => {
+                this.showLoading(false);
+                $('.wcp-ai-send-btn').prop('disabled', false);
+                this.showError(this.autoErrorText(xhr));
+            });
+        },
+
+        renderAutoPlan: function(plan) {
+            const $msg = $('<div>').addClass('wcp-ai-message wcp-ai-message-assistant wcp-ai-auto-card').data('run-id', plan.run_id);
+            $msg.append($('<div>').addClass('wcp-ai-auto-title').text('Automode plan'));
+            $msg.append($('<div>').addClass('wcp-ai-auto-meta').text('Scope: ' + plan.scope + ' · up to ' + plan.max_steps + ' steps · results are proposals only.'));
+            $msg.append($('<textarea>').addClass('wcp-ai-auto-plan-input').attr({ rows: Math.min(10, plan.plan.length + 1), 'aria-label': 'Plan — one step per line' }).val(plan.plan.join('\n')));
+            $msg.append($('<div>').addClass('wcp-ai-auto-hint').text('One step per line — edit, remove or add steps before running.'));
+            if (plan.unavailable && plan.unavailable.length) {
+                const names = plan.unavailable.map(function(u) { return u.tool + ' (' + u.reason + ')'; }).join('; ');
+                $msg.append($('<div>').addClass('wcp-ai-auto-warn').text('Unavailable: ' + names));
+            }
+            $msg.append($('<div>').addClass('wcp-ai-auto-actions')
+                .append($('<button>').attr('type', 'button').addClass('wcp-btn wcp-btn-primary wcp-btn-sm wcp-ai-auto-run').text('Run plan'))
+                .append(' ')
+                .append($('<button>').attr('type', 'button').addClass('wcp-edit-link wcp-ai-auto-cancel-plan').text('cancel')));
+            $('.wcp-ai-messages').append($msg);
+            this.scrollToBottom();
+        },
+
+        startAutoRun: function($card) {
+            const runId = $card.data('run-id');
+            const lines = $card.find('.wcp-ai-auto-plan-input').val().split('\n')
+                .map(function(l) { return l.replace(/^\s*(?:[-*•]|\d+[.)])\s*/, '').trim(); })
+                .filter(Boolean);
+            if (!lines.length) { return; }
+
+            // Replace the plan card with a live progress card.
+            const $prog = $('<div>').addClass('wcp-ai-message wcp-ai-message-assistant wcp-ai-auto-card wcp-ai-auto-progress');
+            $prog.append($('<div>').addClass('wcp-ai-auto-title').text('Automode running'));
+            $prog.append($('<ol>').addClass('wcp-ai-auto-steps'));
+            $prog.append($('<div>').addClass('wcp-ai-auto-actions')
+                .append($('<button>').attr('type', 'button').addClass('wcp-btn wcp-btn-sm wcp-ai-auto-stop').text('Stop'))
+                .append($('<span>').addClass('wcp-ai-auto-status').text(' Working…')));
+            $card.replaceWith($prog);
+            this.scrollToBottom();
+
+            this.autoRun = { id: runId, stopped: false, $prog: $prog, first: true, plan: lines };
+            $('.wcp-ai-send-btn').prop('disabled', true);
+            this.autoStep();
+        },
+
+        autoStep: function() {
+            const run = this.autoRun;
+            if (!run) { return; }
+            if (run.stopped) { this.autoCancel(); return; }
+            const data = { run_id: run.id };
+            if (run.first) { data.plan_override = run.plan; run.first = false; }
+
+            this.autoAjax('step', data).done((resp) => {
+                if (!resp || !resp.success) { this.autoFail((resp && resp.message) || 'Step failed.'); return; }
+                const r = resp.result;
+                if (r.done) { this.autoFinish(r); return; }
+                const st = r.step;
+                const $li = $('<li>').addClass(st.ok ? 'is-ok' : 'is-fail');
+                $li.append($('<strong>').text(st.tool.replace(/_/g, ' ')));
+                $li.append($('<span>').text(' — ' + st.summary));
+                if (st.why) { $li.append($('<div>').addClass('wcp-ai-auto-why').text(st.why)); }
+                run.$prog.find('.wcp-ai-auto-steps').append($li);
+                this.scrollToBottom();
+                this.autoStep();
+            }).fail((xhr) => {
+                this.autoFail(this.autoErrorText(xhr));
+            });
+        },
+
+        autoCancel: function() {
+            const run = this.autoRun;
+            this.autoAjax('cancel', { run_id: run.id }).done((resp) => {
+                if (resp && resp.success && resp.result && resp.result.report) { this.autoFinish(resp.result); }
+                else { this.autoFail('Stopped.'); }
+            }).fail((xhr) => { this.autoFail(this.autoErrorText(xhr)); });
+        },
+
+        autoFail: function(msg) {
+            if (this.autoRun) {
+                this.autoRun.$prog.find('.wcp-ai-auto-status').text(' Stopped.');
+                this.autoRun.$prog.find('.wcp-ai-auto-stop').remove();
+            }
+            this.autoRun = null;
+            $('.wcp-ai-send-btn').prop('disabled', false);
+            this.showError(msg);
+        },
+
+        autoFinish: function(result) {
+            if (this.autoRun) {
+                this.autoRun.$prog.find('.wcp-ai-auto-title').text('Automode ' + (result.reason === 'cancelled' ? 'stopped' : 'finished'));
+                this.autoRun.$prog.find('.wcp-ai-auto-actions').remove();
+            }
+            this.autoRun = null;
+            $('.wcp-ai-send-btn').prop('disabled', false);
+            this.appendMessage('assistant', result.report_text);
+            this.autoBatchQueue = (result.batches || []).slice();
+            this.showNextAutoBatch();
+        },
+
+        showNextAutoBatch: function() {
+            const b = this.autoBatchQueue.shift();
+            if (!b) { return; }
+            const left = this.autoBatchQueue.length;
+            this.appendMessage('system', 'Review the proposals below' + (left ? ' (' + left + ' more set' + (left === 1 ? '' : 's') + ' to follow)' : '') + '. Nothing is changed until you accept.');
+            this.handleActionResult({ outcome: b.outcome, proposals: b.proposals, batch_id: b.batch_id });
         },
 
         /**

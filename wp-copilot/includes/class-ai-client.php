@@ -162,6 +162,14 @@ class WCP_AI_Client {
     }
 
     /**
+     * Current per-request overrides, so a helper that needs a cheap one-off call
+     * (e.g. the context picker) can switch model and then restore them.
+     */
+    public function get_overrides() {
+        return array($this->_override_model, $this->_thinking_budget);
+    }
+
+    /**
      * The model the next request will be sent to.
      */
     public function effective_model() {
