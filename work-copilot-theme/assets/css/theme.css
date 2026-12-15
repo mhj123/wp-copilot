@@ -4138,3 +4138,11 @@ a.wcp-ls-tile:hover { outline: 2px solid var(--wcp-accent, #c2562e); z-index: 2;
 .wcp-item-brainstorm-link {
     white-space: nowrap;
 }
+
+/* Auto-associate: suggested (add) and current (remove) checkbox lists */
+.wcp-ctx-suggest-head { font-size: 12px; margin: 8px 0 4px; font-weight: 600; }
+.wcp-ctx-suggest-head:first-child { margin-top: 0; }
+.wcp-ctx-suggest-list { margin: 0 0 8px; padding-left: 0; list-style: none; font-size: 12px; }
+.wcp-ctx-suggest-row { display: flex; gap: 8px; align-items: flex-start; padding: 3px 0; cursor: pointer; overflow-wrap: anywhere; }
+.wcp-ctx-suggest-row input { margin-top: 2px; flex: 0 0 auto; }
+@media (max-width: 768px) { .wcp-ctx-suggest-row { padding: 8px 0; font-size: 14px; } }

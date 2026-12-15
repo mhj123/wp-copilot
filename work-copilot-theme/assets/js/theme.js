@@ -2708,26 +2708,35 @@ jQuery(document).ready(function($) {
                         + '</div>';
                     $result.html(html);
                 } else if (action === 'suggest_contexts') {
-                    var ctxNames = r.context_names || [];
-                    if (!ctxNames.length) {
-                        // Reachable: the model is told to return nothing rather
-                        // than force a weak match, and pages the item already
-                        // belongs to are no longer offered back.
-                        $result.html(
-                            '<p style="font-size:12px;margin:0 0 8px;">'
-                            + $('<span>').text(r.message || 'No other pages or headings look like a clear match.').html()
-                            + '</p>'
-                            + '<button class="wcp-edit-link wcp-item-ai-dismiss">Dismiss</button>'
-                        );
+                    // Two checkbox lists: suggested pages/headings to ADD (ticked to start) and the item's
+                    // current associations to REMOVE (unticked to start). Apply does both in one update.
+                    var addIds    = r.context_ids || [];
+                    var addLabels = r.context_paths || r.context_names || [];
+                    var curIds    = r.current_ids || [];
+                    var curLabels = r.current_paths || [];
+                    var esc = function(t) { return $('<span>').text(t).html(); };
+                    var html3 = '';
+                    if (addIds.length) {
+                        html3 += '<p class="wcp-ctx-suggest-head">Suggested — tick to add:</p><ul class="wcp-ctx-suggest-list">'
+                            + addIds.map(function(id, i) {
+                                return '<li><label class="wcp-ctx-suggest-row"><input type="checkbox" class="wcp-ctx-suggest-cb" checked data-id="' + id + '"> ' + esc(addLabels[i] || ('Context ' + id)) + '</label></li>';
+                            }).join('') + '</ul>';
                     } else {
-                        var names = ctxNames.map(function(n) { return '<li>' + $('<span>').text(n).html() + '</li>'; }).join('');
-                        $result.html(
-                            '<p style="font-size:12px;margin:0 0 6px;">Suggested associations:</p>'
-                            + '<ul style="margin:0 0 8px;padding-left:16px;font-size:12px;">' + names + '</ul>'
-                            + '<button class="wcp-btn wcp-btn-primary wcp-btn-sm wcp-item-ai-accept-contexts" data-item-id="' + itemId + '" data-ids="' + r.context_ids.join(',') + '">Apply</button>'
-                            + ' <button class="wcp-edit-link wcp-item-ai-dismiss">Dismiss</button>'
-                        );
+                        // Reachable: the model is told to return nothing rather than force a weak match, and
+                        // pages the item already belongs to are not offered back.
+                        html3 += '<p class="wcp-ctx-suggest-head">' + esc(r.message || 'No other pages or headings look like a clear match.') + '</p>';
                     }
+                    if (curIds.length) {
+                        html3 += '<p class="wcp-ctx-suggest-head">Currently associated — tick to remove:</p><ul class="wcp-ctx-suggest-list">'
+                            + curIds.map(function(id, i) {
+                                return '<li><label class="wcp-ctx-suggest-row"><input type="checkbox" class="wcp-ctx-remove-cb" data-id="' + id + '"> ' + esc(curLabels[i] || ('Context ' + id)) + '</label></li>';
+                            }).join('') + '</ul>';
+                    }
+                    html3 += (addIds.length || curIds.length
+                            ? '<button class="wcp-btn wcp-btn-primary wcp-btn-sm wcp-item-ai-accept-contexts" data-item-id="' + itemId + '" data-log-id="' + (r.log_action_id || '') + '" data-current="' + curIds.join(',') + '">Apply</button> '
+                            : '')
+                        + '<button class="wcp-edit-link wcp-item-ai-dismiss">Dismiss</button>';
+                    $result.html(html3);
                 } else if (action === 'suggest_subtopics') {
                     // Reuses the exact action_plan markup/classes (wcp-ap-add-step,
                     // wcp-ap-remove, wcp-ap-accept-items) so those existing handlers
@@ -3119,20 +3128,30 @@ jQuery(document).ready(function($) {
         var itemId = $btn.data('item-id');
         var $row   = $btn.closest('.wcp-item-row');
 
-        var suggested = ($btn.data('ids') || '').toString().split(',').map(Number).filter(Boolean);
+        // Only the ticked suggestions are applied.
+        var $cbs = $btn.closest('.wcp-item-ai-result').find('.wcp-ctx-suggest-cb');
+        var suggested = $cbs.filter(':checked').map(function() { return parseInt($(this).attr('data-id'), 10); }).get();
+        var unticked  = $cbs.not(':checked').map(function() { return parseInt($(this).attr('data-id'), 10); }).get();
+        var removed   = $btn.closest('.wcp-item-ai-result').find('.wcp-ctx-remove-cb:checked').map(function() { return parseInt($(this).attr('data-id'), 10); }).get();
         var existing  = ($row.data('context-ids') || '').toString().split(',').map(Number).filter(Boolean);
+        // If the row's attribute is missing/stale, fall back to the server's current list so an update never detaches everything.
+        if (!existing.length) { existing = ($btn.attr('data-current') || '').split(',').map(Number).filter(Boolean); }
 
         // /items/{id}/update REPLACES the whole context set, so the suggestion
         // has to be merged with what's already there. Sending only the suggested
         // id silently detached the item from every page it was already on.
-        var merged = existing.slice();
+        // Result = what the item has, minus anything ticked for removal, plus the ticked suggestions.
+        var merged = existing.filter(function(id) { return removed.indexOf(id) === -1; });
         suggested.forEach(function(id) {
             if (merged.indexOf(id) === -1) { merged.push(id); }
         });
 
-        if (!suggested.length) { $btn.closest('.wcp-item-ai-panel').slideUp(120); return; }
+        if (!suggested.length && !removed.length) { $btn.closest('.wcp-item-ai-panel').slideUp(120); return; }
 
         updateItem(itemId, { contexts: merged }).done(function() {
+            // Record which suggestions were accepted/dismissed (AI decision log), when the server gave a log id.
+            var logId = $btn.attr('data-log-id');
+            if (logId && typeof wcpBrainstormLogDecisions === 'function') { wcpBrainstormLogDecisions(logId, suggested, unticked); }
             // Keep the DOM in step with the server: the context picker preselects
             // from this attribute and caches its tree after the first open, so
             // without both of these it keeps showing the pre-Apply state.

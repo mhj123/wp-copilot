@@ -3472,6 +3472,18 @@ class WCP_REST_API {
                     ? array()
                     : array_map( 'intval', $current_term_ids );
 
+                // The item's current associations (with full paths) so the UI can offer to REMOVE them too.
+                $current_ids   = array();
+                $current_paths = array();
+                foreach ( $current_term_ids as $ctid ) {
+                    $cterm = get_term( $ctid, 'wcp_context' );
+                    if ( $cterm && ! is_wp_error( $cterm ) ) {
+                        $cpath           = get_term_meta( $ctid, 'wcp_cached_path', true );
+                        $current_ids[]   = (int) $ctid;
+                        $current_paths[] = html_entity_decode( $cpath ? $cpath : $cterm->name, ENT_QUOTES, 'UTF-8' );
+                    }
+                }
+
                 $candidates = $this->build_context_candidates( $item, $current_term_ids );
                 if ( empty( $candidates['lines'] ) ) {
                     return rest_ensure_response(array(
@@ -3479,6 +3491,8 @@ class WCP_REST_API {
                         'action'        => 'suggest_contexts',
                         'context_ids'   => array(),
                         'context_names' => array(),
+                        'current_ids'   => $current_ids,
+                        'current_paths' => $current_paths,
                         'message'       => 'No other pages or headings available to associate with.',
                     ));
                 }
@@ -3539,6 +3553,8 @@ class WCP_REST_API {
                     'context_ids'   => $ids,
                     'context_names' => $names,
                     'context_paths' => $paths,
+                    'current_ids'   => $current_ids,
+                    'current_paths' => $current_paths,
                     'log_action_id' => $log_action_id,
                 ));
 
