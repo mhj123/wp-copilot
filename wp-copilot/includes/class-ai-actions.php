@@ -486,7 +486,8 @@ class WCP_AI_Actions {
         $atoms = $this->research_space_atoms($page_id);
         $sys = "You propose candidate research atoms for a workspace. Do not invent item_type values; accepted research-chip atoms are stored as item_type 'note' and their research role is carried by heading placement/tags. Do not mention or create typed links. Do not use full paper text; reason only from the compressed atoms/summaries supplied. These are candidates requiring human acceptance.\n\n"
              . "Return ONLY a valid JSON array. No text before or after — no headings, no commentary, no markdown fences. Format:\n"
-             . '[{"title":"Subtopic title","content":"1-2 sentences","tags":["tag1"]}]';
+             . '[{"title":"Subtopic title","content":"the item itself","tags":["tag1"]}]'
+             . "\n\nEach item's content must BE the missing thing itself, drafted — not a description of it. If the gap is a research plan, the content is the plan (its actual methods, participants per persona/market, success criteria); if it is a decision, the content is the options and a recommended answer; if it is a question, the content is the question with initial answers or angles. Write it ready to use, as concise as the thing allows (short paragraphs or bullet lines). Do NOT say what is needed, why it is a gap, what existing items do or don't cover (no \"A plan covering…\", \"Items mention…\", \"There is no…\"), and do NOT mention sources or provenance. Base specifics on the supplied atoms; where they don't supply a detail, make a clearly reasonable proposal rather than leaving a placeholder.";
 
         // research_space_atoms() only covers items — without the page's own
         // body, framing content that lives there (e.g. Researcher Mode's
@@ -496,7 +497,7 @@ class WCP_AI_Actions {
         $usr = trim($prompt)
              . ($page_body !== '' ? "\n\nPage content:\n{$page_body}" : '')
              . "\n\nAccepted atoms/summaries:\n" . $this->research_atoms_text($atoms);
-        $response = WCP_AI_Client::instance()->request_with_conversation($sys, $usr, $this->research_conversation_history($conversation_id), 2048, 90);
+        $response = WCP_AI_Client::instance()->request_with_conversation($sys, $usr, $this->research_conversation_history($conversation_id), 4096, 120);
         if (is_wp_error($response)) { return $response; }
         $parsed = $this->parse_json_response($response['content']);
         if (is_wp_error($parsed)) {
@@ -521,7 +522,7 @@ class WCP_AI_Actions {
             if (empty($candidate['title']) || empty($candidate['content'])) { continue; }
             $items[] = array(
                 'title' => sanitize_text_field($candidate['title']),
-                'content' => wp_kses_post($candidate['content'] . "\n\nProvenance: AI-generated research chip ({$action_type}) from accepted atoms/summaries in this space."),
+                'content' => wp_kses_post($candidate['content']),
                 'item_type' => 'note',
                 'tags' => array_map('sanitize_text_field', (array) ($candidate['tags'] ?? array('research'))),
             );
