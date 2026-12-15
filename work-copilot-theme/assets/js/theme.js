@@ -4498,4 +4498,35 @@ jQuery(document).ready(function($) {
         });
     }
 
+
+    // ---- Sticky context bar: page title (+ current heading) while scrolling ----
+    (function() {
+        var $title = $('.wcp-page-title-clean').first();
+        var $main = $('.wcp-main-content').first();
+        if (!$title.length || !$main.length || !$('.wcp-heading-title-simple').length) { return; }
+        var $bar = $('<div class="wcp-sticky-context" aria-hidden="true"><span class="wcp-sc-page"></span><span class="wcp-sc-sep">›</span><span class="wcp-sc-heading"></span></div>').appendTo('body');
+        $bar.find('.wcp-sc-page').text($title.text());
+        var ticking = false;
+        function barTop() { var ab = document.getElementById('wpadminbar'); return ab ? ab.offsetHeight : 0; }
+        function update() {
+            ticking = false;
+            var top = barTop(), line = top + 36;
+            var r = $main[0].getBoundingClientRect();
+            $bar.css({ top: top + 'px', left: Math.max(r.left, 0) + 'px', width: r.width + 'px' });
+            if ($title[0].getBoundingClientRect().bottom > top) { $bar.removeClass('is-on'); return; }
+            var current = '';
+            $('.wcp-heading-title-simple').each(function() {
+                if (this.getBoundingClientRect().top <= line) {
+                    current = $(this).find('.wcp-heading-title-text').first().text();
+                } else { return false; }
+            });
+            $bar.find('.wcp-sc-heading').text(current);
+            $bar.toggleClass('has-heading', !!current).addClass('is-on');
+        }
+        function req() { if (!ticking) { ticking = true; requestAnimationFrame(update); } }
+        $(window).on('scroll resize', req);
+        $(document).on('click', '.wcp-heading-collapse-toggle', function() { setTimeout(req, 50); });
+        update();
+    })();
+
 });
