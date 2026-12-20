@@ -32,7 +32,7 @@ class WCP_AI_Auto {
     const RUN_TTL            = HOUR_IN_SECONDS;
 
     /** Capabilities deliberately NOT available in automode (named in every report). */
-    const EXCLUDED = 'creating pages/headings/structure, rewriting or appending page content, importing documents or PDFs, '
+    const EXCLUDED = 'creating new pages, rewriting or appending page content, importing documents or PDFs, '
                    . 'linking related items, and applying any change directly';
 
     private static $instance = null;
@@ -58,6 +58,7 @@ class WCP_AI_Auto {
             'web_search'    => array('read',  'Search the web and summarise the findings (external).', '{"query": string}'),
             'generate_items'      => array('write', 'Propose new items for a page, based on what has been read.', '{"prompt": string, "page_id": int, "item_count": optional int<=8}'),
             'brainstorm_subitems' => array('write', 'Propose sub-items/ideas that riff on existing items of a page.', '{"prompt": string, "page_id": int}'),
+            'generate_structure'  => array('write', 'Propose new headings and items (placed under new or existing headings) for ONE page. Good for building out or reorganising a page\'s outline.', '{"prompt": string, "page_id": int}'),
             'spot_gaps'     => array('write', 'Propose items that fill gaps in a page, based on what has been read.', '{"prompt": string, "page_id": int}'),
             'edit_items'    => array('write', 'Propose edits to existing items of a page.', '{"prompt": string, "page_id": int}'),
         );
@@ -171,6 +172,7 @@ class WCP_AI_Auto {
             'read_pages'      => array(),   // page ids loaded so far (also the context for write tools)
             'limits_hit'      => array(),   // facts recorded while running
             'proposals'       => array(),   // outcome => proposal arrays
+            'structures'      => array(),   // pass-through create_structure results
             'created'         => time(),
         );
         self::save_run($run);
@@ -390,6 +392,7 @@ class WCP_AI_Auto {
 
             case 'generate_items':
             case 'brainstorm_subitems':
+            case 'generate_structure':
             case 'spot_gaps':
             case 'edit_items':
                 return $this->tool_write($run, $tool, $args, $scope);
@@ -557,6 +560,9 @@ class WCP_AI_Auto {
             case 'brainstorm_subitems':
                 $res = $actions->brainstorm_subitems($prompt, $target, $mode, $selected, null, 0);
                 break;
+            case 'generate_structure':
+                $res = $actions->generate_structure($prompt, $target, $mode, $selected, null, 0);
+                break;
             case 'spot_gaps':
                 $res = $actions->spot_gaps($target, $prompt, $mode, $selected, null, 0);
                 break;
@@ -573,6 +579,28 @@ class WCP_AI_Auto {
             return $res;
         }
         $outcome = is_array($res) ? (string) ($res['outcome'] ?? '') : '';
+        if ($outcome === 'create_structure') {
+            // Structure proposals carry a plan tree and their own batch (applied via the structure approval
+            // UI), so they pass through to finalize() unmerged rather than joining the item batches.
+            $plan = (array) ($res['plan'] ?? array());
+            $nh = count((array) ($plan['new_headings'] ?? array()));
+            $ni = count((array) ($plan['page_items'] ?? array()));
+            foreach ((array) ($plan['existing_groups'] ?? array()) as $g) {
+                $ni += count((array) ($g['items'] ?? array()));
+            }
+            foreach ((array) ($plan['new_headings'] ?? array()) as $h) {
+                $ni += count((array) ($h['items'] ?? array()));
+            }
+            if (!$nh && !$ni) {
+                return array('summary' => 'No structure changes were proposed.', 'for_model' => 'No structure changes were proposed.');
+            }
+            $run['structures'][] = array('batch_id' => (string) ($res['batch_id'] ?? ''), 'plan' => $plan, 'count' => $nh + $ni);
+            $t = html_entity_decode(get_the_title($target));
+            return array(
+                'summary'   => 'Proposed ' . $nh . ' new heading(s) and ' . $ni . ' item(s) for “' . $t . '” (awaiting your approval).',
+                'for_model' => 'Proposed ' . $nh . ' heading(s) and ' . $ni . ' item(s) as a structure update.',
+            );
+        }
         $props = is_array($res) ? (array) ($res['proposals'] ?? array()) : array();
         if (!in_array($outcome, array('create_items', 'edit_items'), true) || empty($props)) {
             $msg = is_array($res) ? (string) ($res['message'] ?? 'No proposals were produced.') : 'No proposals were produced.';
@@ -655,6 +683,12 @@ class WCP_AI_Auto {
             set_transient('wcp_batch_' . $batch_id, $data, HOUR_IN_SECONDS);
             $batches[] = array('outcome' => $outcome, 'batch_id' => $batch_id, 'proposals' => array_values($props));
             $proposal_total += count($ids);
+        }
+
+        foreach ((array) ($run['structures'] ?? array()) as $st) {
+            if (empty($st['batch_id'])) { continue; }
+            $batches[] = array('outcome' => 'create_structure', 'batch_id' => $st['batch_id'], 'plan' => $st['plan']);
+            $proposal_total += (int) $st['count'];
         }
 
         $report = $this->build_report($run, $reason, $proposal_total);

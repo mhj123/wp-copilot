@@ -2081,7 +2081,7 @@
             if (!b) { return; }
             const left = this.autoBatchQueue.length;
             this.appendMessage('system', 'Review the proposals below' + (left ? ' (' + left + ' more set' + (left === 1 ? '' : 's') + ' to follow)' : '') + '. Nothing is changed until you accept.');
-            this.handleActionResult({ outcome: b.outcome, proposals: b.proposals, batch_id: b.batch_id });
+            this.handleActionResult({ outcome: b.outcome, proposals: b.proposals, plan: b.plan, batch_id: b.batch_id });
         },
 
         /**
