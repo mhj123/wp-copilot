@@ -670,7 +670,6 @@ function wcp_theme_get_heading_items($heading_id) {
                 'terms' => $heading_term->term_id,
             ),
             wcp_theme_exclude_done_clause(),
-            wcp_theme_exclude_pinned_clause(),
         ),
         'orderby' => array('menu_order' => 'ASC', 'date' => 'ASC'),
     ));
@@ -827,7 +826,6 @@ function wcp_theme_get_page_only_items($page_id) {
     }
 
     $tax_query[] = wcp_theme_exclude_done_clause();
-    $tax_query[] = wcp_theme_exclude_pinned_clause();
 
     return get_posts(array(
         'post_type'      => 'post',

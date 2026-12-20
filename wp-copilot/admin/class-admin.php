@@ -508,10 +508,40 @@ class WCP_Admin {
                                     </button>
                                 </td>
                             </tr>
+                            <tr class="wcp-action-details-row" id="wcp-details-<?php echo esc_attr($action['action_id']); ?>" style="display:none;">
+                                <td colspan="7">
+                                    <?php
+                                    $sections = array(
+                                        __('Prompt', 'work-copilot')          => $action['prompt'],
+                                        __('Input context', 'work-copilot')   => $action['input_context'],
+                                        __('Output', 'work-copilot')          => $action['output_snapshot'],
+                                        __('Accepted items', 'work-copilot')  => $action['accepted_items'],
+                                        __('Dismissed items', 'work-copilot') => $action['dismissed_items'],
+                                    );
+                                    foreach ($sections as $label => $value) :
+                                        if ($value === null || $value === '' || $value === array()) { continue; }
+                                        $text = is_scalar($value) ? (string) $value : wp_json_encode($value, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+                                    ?>
+                                        <h4 style="margin:8px 0 4px;"><?php echo esc_html($label); ?></h4>
+                                        <pre style="white-space:pre-wrap;word-break:break-word;max-height:320px;overflow:auto;background:#fff;border:1px solid #dcdcde;padding:8px;margin:0;"><?php echo esc_html($text); ?></pre>
+                                    <?php endforeach; ?>
+                                </td>
+                            </tr>
                         <?php endforeach; ?>
                     <?php endif; ?>
                 </tbody>
             </table>
+            <script>
+            document.addEventListener('click', function (e) {
+                var btn = e.target.closest('.wcp-view-action-details');
+                if (!btn) { return; }
+                var row = document.getElementById('wcp-details-' + btn.getAttribute('data-action-id'));
+                if (!row) { return; }
+                var open = row.style.display !== 'none';
+                row.style.display = open ? 'none' : '';
+                btn.textContent = open ? <?php echo wp_json_encode(__('View Details', 'work-copilot')); ?> : <?php echo wp_json_encode(__('Hide Details', 'work-copilot')); ?>;
+            });
+            </script>
         </div>
         <?php
     }
