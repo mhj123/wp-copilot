@@ -53,8 +53,8 @@ class WCP_AI_Actions {
             'query' => $prompt,
             'rag_limit' => 10,
             'limits' => array(
-                'max_chars_per_item' => 50000,
-                'max_chars_page_summary' => 8000
+                'max_chars_per_item' => 100000,
+                'max_chars_page_summary' => 100000
             )
         ));
 
@@ -154,8 +154,8 @@ class WCP_AI_Actions {
             'item_limit' => 200,
             'item_id' => (int) $item_id, // used by the 'item' context mode (Brainstorm chat)
             'limits' => array(
-                'max_chars_per_item' => 50000,
-                'max_chars_page_summary' => 8000
+                'max_chars_per_item' => 100000,
+                'max_chars_page_summary' => 100000
             )
         ));
 
@@ -1846,8 +1846,8 @@ class WCP_AI_Actions {
             'include_items' => true,
             'item_limit' => 10,
             'limits' => array(
-                'max_chars_per_item' => 50000,
-                'max_chars_page_summary' => 8000
+                'max_chars_per_item' => 100000,
+                'max_chars_page_summary' => 100000
             )
         ));
 
@@ -1861,8 +1861,8 @@ class WCP_AI_Actions {
 
         // Add context with character limits applied
         $formatted_context = $context_builder->format_for_prompt($context_data, array(
-            'max_chars_per_item' => 50000,
-            'max_chars_page_summary' => 8000
+            'max_chars_per_item' => 100000,
+            'max_chars_page_summary' => 100000
         ));
         if (!empty($formatted_context)) {
             $user_message .= $formatted_context;
@@ -1954,8 +1954,8 @@ class WCP_AI_Actions {
             'include_items' => true,
             'item_limit' => 200,
             'limits' => array(
-                'max_chars_per_item' => 50000,
-                'max_chars_page_summary' => 8000
+                'max_chars_per_item' => 100000,
+                'max_chars_page_summary' => 100000
             )
         ));
 
@@ -2144,8 +2144,8 @@ class WCP_AI_Actions {
             'include_items' => true,
             'item_limit' => 200,
             'limits' => array(
-                'max_chars_per_item' => 50000,
-                'max_chars_page_summary' => 8000
+                'max_chars_per_item' => 100000,
+                'max_chars_page_summary' => 100000
             )
         ));
 
@@ -4378,8 +4378,8 @@ class WCP_AI_Actions {
             'include_items' => true,
             'item_limit' => 200,
             'limits' => array(
-                'max_chars_per_item' => 50000,
-                'max_chars_page_summary' => 8000
+                'max_chars_per_item' => 100000,
+                'max_chars_page_summary' => 100000
             )
         ));
 
@@ -5557,13 +5557,13 @@ class WCP_AI_Actions {
         }
 
         $context_builder = WCP_Context_Builder::instance();
-        $item_char_limit = 50000;
+        $item_char_limit = 100000;
         $context_data    = $context_builder->build_hierarchical_context( $page_id, array(
             'include_items' => true,
             'item_limit'    => 200,
             'limits'        => array(
                 'max_chars_per_item'      => $item_char_limit,
-                'max_chars_page_summary'  => 8000,
+                'max_chars_page_summary'  => 100000,
             ),
         ) );
 

@@ -2071,6 +2071,7 @@
             }
             this.autoRun = null;
             $('.wcp-ai-send-btn').prop('disabled', false);
+            if (result.answer) { this.appendMessage('assistant', result.answer); }
             this.appendMessage('assistant', result.report_text);
             this.autoBatchQueue = (result.batches || []).slice();
             this.showNextAutoBatch();

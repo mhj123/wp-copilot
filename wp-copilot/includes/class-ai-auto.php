@@ -136,7 +136,8 @@ class WCP_AI_Auto {
             . "At most " . self::MAX_STEPS . " steps will run, and reading is limited to " . self::scope_label($page_id) . ".\n"
             . "Write a short plan of 2-6 bullets in plain language, in the order you intend to do them, each naming what you'll do (e.g. "
             . "\"Look at the structure of this page's subpages\", \"Load the 'Hiring' subpage\", \"Propose 5 new items\"). "
-            . "Every bullet must be an ACTION one of the tools performs — no notes, caveats or disclaimers (the user is told separately that results are proposals). Do not promise anything the tools cannot do. Respond with strict JSON only: {\"plan\":[\"...\"]}";
+            . "If the request is a question or asks for analysis, explanation or advice, plan to read what you need and then \"Write the answer as a chat reply\" (instead of proposing items). "
+            . "Every bullet must be an ACTION one of the tools performs (or that final chat reply) — no notes, caveats or disclaimers (the user is told separately that results are proposals). Do not promise anything the tools cannot do. Respond with strict JSON only: {\"plan\":[\"...\"]}";
         $user = "Request: " . $goal;
 
         $response = WCP_AI_Client::instance()->request_with_conversation($system, $user, array(), 700, 60);
@@ -229,6 +230,11 @@ class WCP_AI_Auto {
             return $this->finalize($run, 'error');
         }
         if (!empty($decision['finish'])) {
+            // The assistant may finish with a chat answer instead of (or as well as) proposals.
+            $answer = isset($decision['answer']) && is_string($decision['answer']) ? trim($decision['answer']) : '';
+            if ($answer !== '') {
+                $run['answer'] = mb_substr($answer, 0, 20000);
+            }
             return $this->finalize($run, 'finished');
         }
 
@@ -304,11 +310,12 @@ class WCP_AI_Auto {
             . "Pages can hold hundreds of items: get_structure shows each page's total item count (including subpages). To enumerate or find items belonging to a page use list_items (it is paged and gives the total); read_pages only loads the most recent ~60 items per page; search_items searches the whole site and must NOT be used to list a page's items. "
             . "Reading is limited to " . self::scope_label($run['page_id']) . ". You have at most " . self::MAX_STEPS . " steps in total and have used " . count($run['steps']) . ". "
             . "Finish as soon as the request is fulfilled; do not repeat a step that already succeeded. If a tool is UNAVAILABLE or a step failed, work around it or finish.\n"
-            . "Respond with strict JSON only, either {\"thought\":\"one short sentence why\",\"plan_ref\":<index of the plan bullet this serves, or null if off-plan>,\"next\":{\"tool\":\"name\",\"args\":{...}}} or {\"finish\":true}.";
+            . "Respond with strict JSON only, either {\"thought\":\"one short sentence why\",\"plan_ref\":<index of the plan bullet this serves, or null if off-plan>,\"next\":{\"tool\":\"name\",\"args\":{...}}} or {\"finish\":true} or {\"finish\":true,\"answer\":\"your reply in markdown\"}. "
+            . "Creating items is not the only way to respond: when the best response to the request is an explanation, analysis, summary, comparison or recommendation, put it in \"answer\" (it is shown to the user as a chat reply) instead of proposing items. Only propose items when the user asked for them or they are clearly the better outcome. An answer must be grounded in what you read in this run — say so plainly if you could not read something.";
         $user = "Request: " . $run['goal'] . "\n\nApproved plan:\n" . implode("\n", $plan_lines)
             . "\n\nWhat has happened so far:\n" . (empty($obs) ? '(nothing yet)' : implode("\n", $obs));
 
-        $response = WCP_AI_Client::instance()->request_with_conversation($system, $user, array(), 900, 90);
+        $response = WCP_AI_Client::instance()->request_with_conversation($system, $user, array(), 4096, 90);
         if (is_wp_error($response)) {
             return $response;
         }
@@ -492,9 +499,9 @@ class WCP_AI_Auto {
                 'selected_pages' => array(array('page_id' => $id, 'include_children' => $with_children, 'include_items' => true)),
                 'include_items'  => true,
                 'item_limit'     => self::PER_PAGE_ITEMS,
-                'limits'         => array('max_chars_per_item' => 3000, 'max_chars_page_summary' => 4000),
+                'limits'         => array('max_chars_per_item' => 3000, 'max_chars_page_summary' => 30000),
             ));
-            $text = $builder->format_for_prompt($ctx, array('max_chars_per_item' => 3000, 'max_chars_page_summary' => 4000));
+            $text = $builder->format_for_prompt($ctx, array('max_chars_per_item' => 3000, 'max_chars_page_summary' => 30000));
             if (strlen($text) > $remaining) {
                 $text = mb_substr($text, 0, $remaining);
                 $run['limits_hit'][] = 'budget_truncated:' . $title;
@@ -694,9 +701,13 @@ class WCP_AI_Auto {
         $report = $this->build_report($run, $reason, $proposal_total);
 
         $text = $this->report_text($report, $run);
+        $answer = (string) ($run['answer'] ?? '');
         if (!empty($run['conversation_id']) && WCP_Conversations_Manager::instance()->user_can_access($run['conversation_id'])) {
             $cm = WCP_Conversations_Manager::instance();
             $cm->add_message($run['conversation_id'], 'user', '[Automode] ' . $run['goal']);
+            if ($answer !== '') {
+                $cm->add_message($run['conversation_id'], 'assistant', $answer);
+            }
             $cm->add_message($run['conversation_id'], 'assistant', $text);
         }
 
@@ -707,6 +718,7 @@ class WCP_AI_Auto {
             'reason'      => $reason,
             'report'      => $report,
             'report_text' => $text,
+            'answer'      => $answer,
             'batches'     => $batches,
         );
     }
@@ -797,6 +809,9 @@ class WCP_AI_Auto {
             if (empty($covered[$i])) {
                 $uncovered[] = $b;
             }
+        }
+        if (!empty($run['answer'])) {
+            $uncovered = array(); // the chat answer itself fulfils the closing bullet(s)
         }
         if ($uncovered && $reason !== 'finished') {
             $limits[] = 'Plan items not completed: ' . implode(' · ', $uncovered);
