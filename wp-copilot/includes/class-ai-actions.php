@@ -4087,7 +4087,7 @@ class WCP_AI_Actions {
             return new WP_Error('empty_document', 'The uploaded document is empty');
         }
 
-        $max_chars = 15000; // matches editor_expand_draft()'s truncation convention
+        $max_chars = 100000; // was 15000; matches editor_expand_draft()'s truncation convention
         if (strlen($markdown_content) > $max_chars) {
             $original_length = strlen($markdown_content);
             $markdown_content = mb_substr($markdown_content, 0, $max_chars);
