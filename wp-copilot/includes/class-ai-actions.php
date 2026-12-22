@@ -4087,7 +4087,7 @@ class WCP_AI_Actions {
             return new WP_Error('empty_document', 'The uploaded document is empty');
         }
 
-        $max_chars = 100000; // was 15000; matches editor_expand_draft()'s truncation convention
+        $max_chars = 1000000; // large docs are split locally (no model limit); was 15000. Matches editor_expand_draft()'s truncation convention
         if (strlen($markdown_content) > $max_chars) {
             $original_length = strlen($markdown_content);
             $markdown_content = mb_substr($markdown_content, 0, $max_chars);
@@ -4096,6 +4096,27 @@ class WCP_AI_Actions {
 
         $page_term_id = $this->page_context_term_id($page_id);
         list($snapshot, $valid_heading_terms) = $this->build_structure_snapshot($page_id, $page_term_id);
+
+        // Large documents can't go through the model: it would have to re-emit the whole text as JSON
+        // (far beyond the output cap and the request timeout). The split is mechanical anyway — markdown
+        // headings become headings, blocks become items — so do it locally, faithfully and instantly.
+        // Still only a proposal: the user reviews and accepts it like any other import.
+        if (mb_strlen($markdown_content) > self::SPLIT_MODEL_MAX_CHARS) {
+            $parsed = $this->split_markdown_locally($markdown_content);
+            if (empty($parsed['items'])) {
+                return new WP_Error('empty_document', 'No importable content found in the document');
+            }
+            if ($conversation_id) {
+                WCP_Conversations_Manager::instance()->add_message($conversation_id, 'user', 'Imported document (' . strlen($markdown_content) . ' chars)');
+            }
+            return $this->build_structure_proposal($parsed, $page_id, $valid_heading_terms, $conversation_id, array(
+                'action_type'          => 'split_markdown_document',
+                'prompt'               => trim($instructions) . ' [large document: split by markdown structure, no model call]',
+                'model'                => 'local-markdown-split',
+                'raw_content'          => 'headings=' . count($parsed['headings']) . ' items=' . count($parsed['items']),
+                'conversation_message' => 'Proposed a document import for your review (split by the document\'s own headings)',
+            ));
+        }
 
         $prompt_builder = WCP_Prompt_Builder::instance();
         $system_prompt  = $prompt_builder->build_system_prompt('split-markdown', $page_id);
@@ -4154,6 +4175,79 @@ class WCP_AI_Actions {
             'raw_content'          => $response['content'],
             'conversation_message' => 'Proposed a document import for your review',
         ));
+    }
+
+    /** Documents longer than this are split locally instead of by the model. */
+    const SPLIT_MODEL_MAX_CHARS = 14000;
+
+    /**
+     * Mechanical markdown split used for large imports: each markdown heading becomes a (flat) heading;
+     * each paragraph, list entry or table under it becomes one item. Same JSON shape the model returns.
+     */
+    private function split_markdown_locally($md) {
+        $md = str_replace(array("\r\n", "\r"), "\n", $md);
+        $headings = array();
+        $items    = array();
+        $ref      = '';
+        $block    = array();
+        $in_code  = false;
+
+        $title_of = function ($text) {
+            $t = preg_replace('/[*_`#>|]+/', '', $text);
+            $t = trim(preg_replace('/\s+/', ' ', $t));
+            if (mb_strlen($t) > 90) {
+                $cut = mb_substr($t, 0, 90);
+                $sp  = mb_strrpos($cut, ' ');
+                $t   = ($sp !== false && $sp > 50 ? mb_substr($cut, 0, $sp) : $cut) . '…';
+            }
+            return $t !== '' ? $t : 'Untitled';
+        };
+        $flush = function () use (&$block, &$items, &$ref, $title_of) {
+            $text = trim(implode("\n", $block));
+            $block = array();
+            if ($text === '') {
+                return;
+            }
+            $first = strtok($text, "\n");
+            $items[] = array(
+                'title'   => $title_of($first),
+                'content' => $text,
+                'target'  => $ref !== '' ? array('type' => 'new', 'ref' => $ref) : array('type' => 'page'),
+            );
+        };
+
+        foreach (explode("\n", $md) as $line) {
+            if (preg_match('/^\s*```/', $line)) {
+                $in_code = !$in_code;
+                $block[] = $line;
+                continue;
+            }
+            if ($in_code) {
+                $block[] = $line;
+                continue;
+            }
+            if (preg_match('/^#{1,6}\s+(.+?)\s*#*\s*$/', $line, $m)) {
+                $flush();
+                $ref = 'h' . (count($headings) + 1);
+                $headings[] = array('ref' => $ref, 'title' => $title_of($m[1]));
+                continue;
+            }
+            if (trim($line) === '') {
+                $flush();
+                continue;
+            }
+            // A new bullet / numbered entry starts its own item (unless we're inside a table).
+            if (preg_match('/^(?:[-*+]|\d+[.)])\s+/', $line) && !empty($block) && strpos($block[0], '|') !== 0) {
+                $flush();
+            }
+            $block[] = $line;
+        }
+        $flush();
+
+        return array('headings' => $headings, 'items' => array_map(function ($i) {
+            $i['item_type'] = 'source';
+            return $i;
+        }, $items));
     }
 
     private function page_context_term_id($page_id) {
