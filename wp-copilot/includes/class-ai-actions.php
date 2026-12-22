@@ -330,7 +330,7 @@ class WCP_AI_Actions {
      *
      * @return string '' if the page has no body content.
      */
-    private function page_body_text($page_id, $max_chars = 8000) {
+    private function page_body_text($page_id, $max_chars = 100000) {
         $page = get_post($page_id);
         $text = $page ? trim(wp_strip_all_tags($page->post_content)) : '';
         if ($text === '') {

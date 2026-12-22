@@ -74,6 +74,18 @@ class WCP_AI_Client {
                 'thinking_off'     => null,
                 'refusal_fallback' => true,
             ),
+            'claude-sonnet-5-6' => array(
+                'label'            => 'Claude Sonnet 5.6',
+                'short_label'      => 'Sonnet 5.6 — Balanced',
+                'thinking_off'     => null, // unverified for 5.6: send no `thinking` field rather than risk a 400
+                'refusal_fallback' => true,
+            ),
+            'claude-opus-5-6' => array(
+                'label'            => 'Claude Opus 5.6 (Most Capable)',
+                'short_label'      => 'Opus 5.6 — Powerful',
+                'thinking_off'     => null,
+                'refusal_fallback' => true,
+            ),
             'claude-haiku-5-5' => array(
                 'label'            => 'Claude Haiku 5.5 (Fast)',
                 'short_label'      => 'Haiku 5.5 — Fast',
